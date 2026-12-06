@@ -4,7 +4,7 @@
 matching.py — decide whether two observed identifier strings are the SAME real part.
 
 The answer this module gives is deliberately narrow: two strings are the same entity if
-and only if they normalize to the same natural key. Anything else is not decided here.
+and only if they normalize to the same, non-missing natural key. Anything else is not decided here.
 It is deferred, with the raw strings preserved, to a human-adjudicated label.
 
 WHY SO CONSERVATIVE
@@ -31,7 +31,7 @@ So this module does not guess. It merges the certain and defers the rest.
 
 from __future__ import annotations
 
-from ..ingestion.normalize import normalize
+from .identity import natural_key
 
 
 def same_entity(name_a: str, name_b: str) -> bool:
@@ -44,8 +44,14 @@ def same_entity(name_a: str, name_b: str) -> bool:
     `hhdc1080` return False even though a human would call them the same part, because
     that judgement requires a parts catalog this function does not have. Route those to
     review via `needs_review()` rather than treating False as a decision.
+
+    MISSING NEVER EQUALS ANYTHING. If either input has no natural key (empty, whitespace,
+    separators only), the answer is False, even for two missing inputs, the way SQL's
+    NULL = NULL is not true. Before v0.3.0, `same_entity("", "   ")` returned True: two
+    blank cells were declared the same physical sensor.
     """
-    return normalize(name_a) == normalize(name_b)
+    key_a, key_b = natural_key(name_a), natural_key(name_b)
+    return key_a is not None and key_a == key_b
 
 
 def needs_review(name_a: str, name_b: str) -> bool:

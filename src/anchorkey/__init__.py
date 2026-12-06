@@ -14,8 +14,10 @@ The package is organised by pipeline stage:
 
 Public API:
     normalize(value)            -> the stable natural key for one identifier string
-    natural_key(name)           -> the canonical identity key for one observed string
-    same_entity(a, b)           -> True only when normalization PROVES the two identical
+    natural_key(name)           -> the canonical identity key for one observed string,
+                                   or None when the input is missing (empty, blank)
+    same_entity(a, b)           -> True only when normalization PROVES the two identical;
+                                   never True when either side is missing
     needs_review(a, b)          -> True when the pair is unresolved and needs a human
     describe(name)              -> show how a string resolves (debugging aid)
 

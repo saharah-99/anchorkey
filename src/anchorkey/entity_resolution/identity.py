@@ -25,11 +25,19 @@ from __future__ import annotations
 from ..ingestion.normalize import normalize
 
 
-def natural_key(name: str) -> str:
-    """Return the canonical identity key for one observed identifier string.
+def natural_key(name: str) -> str | None:
+    """Return the canonical identity key for one observed identifier string, or None.
 
     A pure function of the input content: same content in, same key out, on any machine,
     with no dependence on insertion order or a counter.
+
+    MISSING INPUT HAS NO KEY. If nothing identity-bearing survives normalization (an empty
+    string, only whitespace, only separators such as "---", only invisible characters),
+    the result is None, the way SQL treats NULL. Two missing values are never "the same
+    entity", and a missing value never collides with a real label: the literal string
+    "Unknown" is a real observed label and keys as "unknown", while "" keys as None.
+    (Before v0.3.0 both keyed as "unknown", which silently merged empty cells with genuine
+    "Unknown" labels.)
 
     Note what this key does NOT do: it does not unify a part with a misspelling of that
     part (`hdc1080` and `hhdc1080` yield different keys), because deciding that they are
@@ -37,14 +45,14 @@ def natural_key(name: str) -> str:
     resolution belongs to the effective-dated label layer, applied over these keys at
     query time.
     """
-    return normalize(name) or "unknown"
+    return normalize(name) or None
 
 
 def describe(name: str) -> dict:
     """Explain how a string resolves — for debugging and for the quickstart.
 
-    Shows the input, its normalized form, and the resulting natural key, so a reader can
-    see why two strings do or do not share an identity.
+    Shows the input, its normalized form, and the resulting natural key (None when the
+    input is missing), so a reader can see why two strings do or do not share an identity.
     """
     return {
         "input": name,

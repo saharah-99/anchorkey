@@ -18,6 +18,8 @@ NOT — including pairs a fuzzy matcher would happily have collapsed.
 """
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from anchorkey.entity_resolution import describe, natural_key, same_entity
 from anchorkey.entity_resolution.matching import needs_review
@@ -120,10 +122,46 @@ def test_natural_key_is_pure_and_reproducible():
     assert natural_key("SDS 011") == "sds011"
 
 
-def test_natural_key_never_returns_empty():
-    """A key must always be usable as an identity, even for degenerate input."""
-    assert natural_key("") == "unknown"
-    assert natural_key("   ") == "unknown"
+# --------------------------------------------------------------------------- #
+# Missingness has NULL semantics (v0.3.0, decisions D-024 / D-032).
+#
+# Replaces the v0.2.0 test `test_natural_key_never_returns_empty`, which pinned the bug:
+# natural_key("") == "unknown" made an empty cell collide with the real label "Unknown",
+# and same_entity("", "   ") was True, declaring two blank cells the same sensor.
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("missing", ["", "   ", "---", "_ _", "​", "\t\n"])
+def test_missing_input_has_no_key(missing):
+    """Nothing identity-bearing survives normalization -> no key at all, not a placeholder."""
+    assert natural_key(missing) is None
+    assert describe(missing)["natural_key"] is None
+
+
+@pytest.mark.parametrize("a, b", [
+    ("", ""), ("", "   "), ("---", ""), ("   ", "​"),   # missing vs missing
+    ("", "Unknown"), ("", "sds011"), ("   ", "unknown"),      # missing vs a real label
+])
+def test_missing_is_never_the_same_entity(a, b):
+    """Like SQL NULL: missing never equals anything, including another missing value."""
+    assert not same_entity(a, b)
+    assert not same_entity(b, a)
+    assert needs_review(a, b)
+
+
+def test_literal_unknown_is_a_real_label():
+    """'Unknown' is something a person typed; it keys normally and only matches itself."""
+    assert natural_key("Unknown") == "unknown"
+    assert same_entity("Unknown", " unknown ")
+    assert natural_key("") != natural_key("Unknown")
+
+
+@settings(max_examples=300, deadline=None)
+@given(st.text(max_size=12), st.text(max_size=12))
+def test_same_entity_is_exactly_equal_non_missing_keys(a, b):
+    """The whole contract in one property, checked on arbitrary text."""
+    ka, kb = natural_key(a), natural_key(b)
+    assert same_entity(a, b) == (ka is not None and ka == kb)
+    assert same_entity(a, b) == same_entity(b, a)
+    assert needs_review(a, b) == (not same_entity(a, b))
 
 
 def test_meaningful_punctuation_still_separates():
