@@ -175,5 +175,5 @@ def test_version_is_consistent_across_packaging_metadata():
 
     assert init_v == py_v == cff_v, (
         f"version drift: __init__={init_v}, pyproject={py_v}, CITATION.cff={cff_v}. "
-        "Bump all three in the same commit (RESTORE.md step 4)."
+        "Bump all three in the same commit."
     )

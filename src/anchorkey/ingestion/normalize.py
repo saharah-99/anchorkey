@@ -92,8 +92,10 @@ def normalize(value: str) -> str:
       point is preserved, so "PM2.5" stays distinct from "PM25".
 
     What it intentionally does NOT do: it does not strip "." or digits, because those
-    distinguish real things ("PM2.5" vs "PM25"). Catching genuine typos like "SDS1001"
-    is a SEPARATE, fuzzy problem handled in matching.py; normalization is exact by design.
+    distinguish real things ("PM2.5" vs "PM25"). A genuine typo like "SDS1001" is not
+    caught here, and anchorkey never auto-merges it anywhere else either: Paper 2 measured
+    that no string-similarity threshold separates typos from distinct parts, so such pairs
+    are routed to human review (`needs_review`). Normalization is exact by design.
     """
     if value is None:
         raise ValueError("normalize() expects a string, got None")

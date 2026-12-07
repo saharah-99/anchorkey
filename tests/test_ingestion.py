@@ -30,7 +30,8 @@ def test_sds011_spellings_converge():
 
 def test_sds1001_typo_stays_separate():
     # The transposed-digit typo is a DIFFERENT string; normalization must NOT merge it.
-    # (Catching it is matching.py's job, via fuzzy comparison — see test_matching.py.)
+    # (Nothing in anchorkey auto-merges it: per Paper 2 it goes to human review via
+    # needs_review(); see tests/test_entity_resolution.py and tests/test_separability.py.)
     assert normalize("SDS1001") != normalize("SDS011")
 
 

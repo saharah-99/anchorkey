@@ -44,6 +44,8 @@ release-v2/
 data/pull_reading_sample.py
 data/reading_sample.csv
 data/reading_sample_meta.json
+# Step-0 pilot and cadence capture (manifest spec, scripts, raw responses), added 2026-11-30.
+data/capture/
 
 # --- Never hold these (Paper 1, already public) ---
 # data/pull_drift_sample.py, data/raw_snapshot.json, data/collapse_sample.py,

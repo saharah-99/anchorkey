@@ -383,11 +383,8 @@ def test_no_metric_is_close_to_clean():
 # The honest-limits section claims that no blocking rule would ever propose
 # `dht22`/`am2302`, so a human is never asked about a pair naming one sensor.
 # That claim is falsifiable and therefore gets a test rather than only prose.
+# (Uses `rq`, data/review_queue_sample.py, already loaded once in section 4.)
 # --------------------------------------------------------------------------- #
-_Q_SPEC = importlib.util.spec_from_file_location("review_queue_sample",
-                                                 _DATA / "review_queue_sample.py")
-rq = importlib.util.module_from_spec(_Q_SPEC)
-_Q_SPEC.loader.exec_module(rq)
 
 
 def test_no_blocking_strategy_proposes_the_alias_pair():

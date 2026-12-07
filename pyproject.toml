@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,8 +7,9 @@ name = "anchorkey"
 version = "0.2.0"
 description = "Auditable provenance for observed-entity telemetry: identity resolution under identifier drift, with immutable-snapshot integrity."
 readme = "README.md"
-requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Rahul Saha" }]
 keywords = ["iot", "telemetry", "identity-resolution", "entity-resolution", "data-quality", "natural-key"]
 
