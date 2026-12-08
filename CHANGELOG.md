@@ -30,6 +30,14 @@ them under a placeholder).
   `export_mapping(ledger, as_of=...)` returns the resolutions as a plain table, with the SHA-256
   of the ledger prefix visible at `as_of`, which later appends do not change.
 - `anchorkey labels add` and `anchorkey labels validate` (console script, standard library only).
+- `anchorkey.candidates`: the review queue. A deletion-neighbourhood index proposes every pair
+  of keys within an edit distance (default: at most 2 edits, both keys at least 4 characters)
+  without comparing all pairs, and returns exactly what the all-pairs comparison would.
+  `CandidateIndex.add()` returns only the pairs a new key creates. Given a ledger, `as_of` and
+  `valid_at`, `candidate_pairs()` drops pairs the ledger has decided (same canonical key, a
+  `not_an_entity` side, or a `distinct_from` verdict); `split_decided()` also returns which
+  ledger lines decided each dropped pair. Two keys that are both real parts are not assumed
+  distinct.
 
 ### Changed
 - Python 3.11 or newer is required (was 3.10).

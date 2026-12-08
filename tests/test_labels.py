@@ -13,7 +13,6 @@ The ledger's promises, each pinned below:
 
 from __future__ import annotations
 
-import csv
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -340,51 +339,12 @@ def test_console_script_is_declared():
 
 
 # --------------------------------------------------------------------------- #
-# Dogfood: Paper 2's datasheet-verified catalog as a ledger (D-031).
+# Dogfood: Paper 2's datasheet-verified catalog as a ledger (D-031). The translation
+# lives in conftest.py so test_candidates.py uses exactly the same verdicts.
 # --------------------------------------------------------------------------- #
-def _catalog_rows():
-    with open(_ROOT / "data" / "ground_truth_catalog.csv", newline="", encoding="utf-8") as fh:
-        return list(csv.DictReader(fh))
-
-
-def _accessed(row) -> str:
-    return datetime.strptime(row["accessed"], "%m/%d/%Y").strftime("%Y-%m-%dT00:00:00Z")
-
-
-def catalog_to_records():
-    """Translate the catalog into verdicts. Derived from the verdict columns only; the
-    `pair_role` column is then used as an independent check on the translation."""
-    rows = {r["normalized_key"]: r for r in _catalog_rows()}
-    decided = {k: r for k, r in rows.items() if r["verdict"] == "CONFIRMED"}
-    real = {k for k, r in decided.items() if r["claimed_status"] == "REAL"}
-    src = "paper2-catalog"
-    out = []
-    for k in sorted(real):
-        out.append((_accessed(rows[k]), {"source": src, "action": "is_entity", "regime": "user_typed",
-                                         "key": k, "evidence": rows[k]["datasheet_url"]}))
-    pairs = {tuple(sorted(p.split("|"))) for r in rows.values()
-             for p in (s.strip() for s in r["used_in_pair"].split(";")) if p}
-    for a, b in sorted(pairs):
-        if a not in decided or b not in decided:
-            continue                                  # an undecided side stays undecided
-        when = max(_accessed(rows[a]), _accessed(rows[b]))
-        if a in real and b in real:
-            out.append((when, {"source": src, "action": "distinct_from", "regime": "user_typed",
-                               "key": a, "other": b, "evidence": "data/ground_truth_catalog.csv"}))
-        else:
-            typo, part = (a, b) if b in real else (b, a)
-            out.append((_accessed(rows[typo]), {"source": src, "action": "same_as", "regime": "user_typed",
-                                                "key": typo, "canonical": part,
-                                                "evidence": "data/ground_truth_catalog.csv"}))
-    out.sort(key=lambda t: t[0])                      # recorded_at never decreases
-    return out, rows
-
-
-def test_paper2_catalog_loads_as_a_valid_ledger(tmp_path):
-    path = tmp_path / "paper2-catalog.jsonl"
-    records, rows = catalog_to_records()
-    for when, rec in records:
-        labels.append(path, rec, recorded_at=when)
+def test_paper2_catalog_loads_as_a_valid_ledger(paper2_ledger, paper2_catalog):
+    path = paper2_ledger
+    rows = paper2_catalog
     assert labels.validate(path) == []
 
     led = labels.load(path)
