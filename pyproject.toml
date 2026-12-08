@@ -17,6 +17,9 @@ keywords = ["iot", "telemetry", "identity-resolution", "entity-resolution", "dat
 # purpose: identity logic this important should be easy to read and to vendor.
 dependencies = []
 
+[project.scripts]
+anchorkey = "anchorkey.cli:main"
+
 [project.optional-dependencies]
 # Only the test suite and the figure script need extras.
 dev = ["pytest>=8", "hypothesis>=6"]

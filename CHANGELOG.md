@@ -20,6 +20,17 @@ while the version is 0.x, a minor release may contain breaking changes, and they
 `None` explicitly (for example, keep missing values out of joins and counts rather than grouping
 them under a placeholder).
 
+### Added
+- `anchorkey.labels`: the effective-dated label ledger. Human identity verdicts live in an
+  append-only JSONL file, one per source, with a closed action set (`is_entity`, `not_an_entity`,
+  `same_as`, `distinct_from`, `retract`). Each verdict has a valid-time range
+  `[valid_from, valid_to)` and a `recorded_at` transaction time; every query takes a mandatory
+  `as_of`. Keys are checked by identity regime (`user_typed`, `platform_keyed`, `curated`), and a
+  verdict can be narrowed to one label or one entity to settle a key-versus-label conflict.
+  `export_mapping(ledger, as_of=...)` returns the resolutions as a plain table, with the SHA-256
+  of the ledger prefix visible at `as_of`, which later appends do not change.
+- `anchorkey labels add` and `anchorkey labels validate` (console script, standard library only).
+
 ### Changed
 - Python 3.11 or newer is required (was 3.10).
 - Packaging metadata uses an SPDX licence expression (`Apache-2.0`) and ships `LICENSE` and `NOTICE`.
