@@ -19,7 +19,7 @@ from math import comb
 from pathlib import Path
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from anchorkey import labels
@@ -49,6 +49,7 @@ def test_levenshtein(a, b, d):
 
 
 @given(st.text("ab1.", max_size=8), st.text("ab1.", max_size=8), st.integers(0, 4))
+@example("1aaaa11", "1111aaaa", 3)     # distance 5; no row exceeds 3, so the old early exit missed it
 def test_levenshtein_limit_is_exact_below_and_capped_above(a, b, limit):
     full = levenshtein(a, b)
     assert levenshtein(a, b, limit) == (full if full <= limit else limit + 1)

@@ -38,12 +38,25 @@ them under a placeholder).
   `not_an_entity` side, or a `distinct_from` verdict); `split_decided()` also returns which
   ledger lines decided each dropped pair. Two keys that are both real parts are not assumed
   distinct.
+- `anchorkey.manifest`: the capture record. A `Recorder` writes one run folder per capture of a
+  public API (`captures.jsonl`, one line per request, and `manifest.json`), with sorted keys and
+  `\n` line endings so the same content gives the same bytes; `verify_run` checks a folder
+  against its own record (every stored response's hash, the log's hash, order and closed sets).
+  The module does no networking. Host gaps are measured as idle time between one request
+  finishing and the next starting, so retry backoff is not mistaken for the host being away; a
+  5xx answer is a source gap and no answer is a network gap; clock skew is measured on the
+  attempt that carried the server's `Date`. `derive_host_gaps` recomputes host gaps from an
+  existing log under that rule.
 
 ### Changed
 - Python 3.11 or newer is required (was 3.10).
 - Packaging metadata uses an SPDX licence expression (`Apache-2.0`) and ships `LICENSE` and `NOTICE`.
 
 ### Fixed
+- `candidates.levenshtein(a, b, limit)` returned the full distance instead of `limit + 1` when
+  the distance exceeded the limit without any single row of the table doing so (for example
+  `("1aaaa11", "1111aaaa", 3)` gave 5). The review queue was not affected: it only asks whether
+  the result is within the limit.
 - Docstrings and comments no longer describe typos as "handled by fuzzy matching"; per the
   series' Step 2 finding, unresolved pairs go to human review and are never auto-merged.
 

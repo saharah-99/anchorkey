@@ -81,7 +81,8 @@ def levenshtein(a: str, b: str, limit: int | None = None) -> int:
         if limit is not None and min(cur) > limit:
             return limit + 1
         prev = cur
-    return prev[-1]
+    # A row can stay within the limit while the final cell exceeds it, so cap here too.
+    return prev[-1] if limit is None else min(prev[-1], limit + 1)
 
 
 def _deletions(key: str, k: int) -> set[str]:
