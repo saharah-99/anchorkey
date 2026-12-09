@@ -9,12 +9,16 @@ name = "Smart Citizen"
 base_url = "https://api.smartcitizen.me"
 
 [governance]
-data_license = "UNSTATED"
+data_license = "ODbL-1.0"
+# Stated in the platform's Terms of Use (https://smartcitizen.me/policy, section 3, "Using the
+# Platform to access Content"): the Platform Data is under the Open Database License 1.0, and
+# rights in individual contents under the Database Contents License 1.0 (attribution;
+# share-alike for anything published that is built from it). Devices marked private are not
+# public. Not redistributed here until that use is decided. These are removed in memory before
+# anything is stored: the owner's account details, the device token, precise coordinates, and
+# the free-text device name and description (which can name a person). None of them carries
+# identity.
 redistributable = false
-# No data licence is stated, so responses are never committed or deposited. These are removed in
-# memory before anything is stored: the owner's account details, the device token, precise
-# coordinates, and the free-text device name and description (which can name a person).
-# None of them carries identity.
 drop_paths = [
   "owner",
   "device_token",
@@ -25,7 +29,7 @@ drop_paths = [
   "description",
   "hardware.last_status_message",
 ]
-note = "No stated data licence: hash-only proof; stored copies are redacted and stay local."
+note = "ODbL-1.0 (database) with DbCL-1.0 (contents). Stored copies are redacted and stay local."
 
 [records]
 items = ""

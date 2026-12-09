@@ -3,9 +3,9 @@
 """
 Tests for the reference adapters (anchorkey.pipeline): three identity regimes through one engine.
 
-The Smart Citizen and Sensor.Community responses here are SYNTHETIC. Smart Citizen states no data
-licence; Sensor.Community's (DbCL, with the ODbL for the database) asks for attribution and
-share-alike, which this repository does not take on. Real responses never enter the repository. They copy the real shapes and the cases
+The Smart Citizen and Sensor.Community responses here are SYNTHETIC. Both sources license their data
+under the ODbL / DbCL, which asks for attribution and share-alike; this repository does not take
+that on, so real responses never enter it. They copy the real shapes and the cases
 that matter (aliases under one platform key, a key-versus-label conflict, a lookalike unit).
 
 Promises:
