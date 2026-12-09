@@ -1,0 +1,57 @@
+# Smart Citizen: the platform assigns hardware and sensor codes, and people type names beside
+# them (the platform_keyed regime); units are typed strings (user_typed).
+# Response read: GET /v0/devices (a page of devices, each with its sensors).
+schema_version = 1
+
+[source]
+id = "smartcitizen"
+name = "Smart Citizen"
+base_url = "https://api.smartcitizen.me"
+
+[governance]
+data_license = "UNSTATED"
+redistributable = false
+# No data licence is stated, so responses are never committed or deposited. These are removed in
+# memory before anything is stored: the owner's account details, the device token, precise
+# coordinates, and the free-text device name and description (which can name a person).
+# None of them carries identity.
+drop_paths = [
+  "owner",
+  "device_token",
+  "location.latitude",
+  "location.longitude",
+  "location.geohash",
+  "name",
+  "description",
+  "hardware.last_status_message",
+]
+note = "No stated data licence: hash-only proof; stored copies are redacted and stay local."
+
+[records]
+items = ""
+entity_id = "id"
+sensors = "data.sensors"
+sensor_id = "id"
+observed_at = "last_reading_at"
+value = "value"
+
+# The hardware slug is the platform's key ("sck:2,1"); the name is what a person typed.
+[identity.hardware]
+regime = "platform_keyed"
+key = "hardware.slug"
+label = "hardware.name"
+missing_keys = ["unknown"]
+missing_labels = ["Unknown"]
+conflict_check = "version_token"
+
+# Sensor ids are the platform's sensor catalogue (4 = "DHT22 - Temperature" on every device).
+[identity.sensor]
+regime = "platform_keyed"
+scope = "sensor"
+key = "id"
+label = "name"
+
+[identity.unit]
+regime = "user_typed"
+scope = "sensor"
+path = "unit"

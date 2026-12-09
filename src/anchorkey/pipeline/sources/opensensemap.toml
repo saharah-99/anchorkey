@@ -1,0 +1,32 @@
+# openSenseMap: people type their own sensor names and units (the user_typed regime).
+# Response read: GET /boxes/{id} (one box with its sensors), or GET /boxes (a list of boxes).
+schema_version = 1
+
+[source]
+id = "opensensemap"
+name = "openSenseMap"
+base_url = "https://api.opensensemap.org"
+
+[governance]
+data_license = "ODC-PDDL-1.0"
+redistributable = true
+drop_paths = []
+note = "Public Domain Dedication and License 1.0: responses are stored as received."
+
+[records]
+items = ""
+entity_id = "_id"
+sensors = "sensors"
+sensor_id = "_id"
+observed_at = "lastMeasurement.createdAt"
+value = "lastMeasurement.value"
+
+[identity.sensor_model]
+regime = "user_typed"
+scope = "sensor"
+path = "sensorType"
+
+[identity.unit]
+regime = "user_typed"
+scope = "sensor"
+path = "unit"

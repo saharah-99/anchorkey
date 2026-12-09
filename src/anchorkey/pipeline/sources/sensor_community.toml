@@ -1,0 +1,37 @@
+# Sensor.Community: sensor types come from the firmware's own catalogue (the curated regime).
+# A control: same domain as openSenseMap, often the same parts, but nobody types the names.
+# Response read: GET https://data.sensor.community/static/v2/data.json (last 5 minutes).
+schema_version = 1
+
+[source]
+id = "sensor_community"
+name = "Sensor.Community"
+base_url = "https://data.sensor.community"
+
+[governance]
+data_license = "UNSTATED"
+redistributable = false
+# No data licence found, so responses are never committed or deposited. Coordinates are removed
+# in memory before anything is stored; identity does not need them.
+drop_paths = ["location.latitude", "location.longitude", "location.altitude"]
+note = "No stated data licence: hash-only proof; stored copies are redacted and stay local."
+
+[records]
+items = ""
+entity_id = "sensor.id"
+sensors = "sensordatavalues"
+sensor_id = "value_type"
+observed_at = "timestamp"
+observed_at_scope = "item"
+value = "value"
+
+# The firmware's sensor-type code; the name and manufacturer come with it.
+[identity.sensor_type]
+regime = "curated"
+key = "sensor.sensor_type.id"
+label = "sensor.sensor_type.name"
+
+[identity.value_type]
+regime = "curated"
+scope = "sensor"
+key = "value_type"

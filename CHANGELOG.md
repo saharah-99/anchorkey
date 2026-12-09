@@ -47,6 +47,19 @@ them under a placeholder).
   5xx answer is a source gap and no answer is a network gap; clock skew is measured on the
   attempt that carried the server's `Date`. `derive_host_gaps` recomputes host gaps from an
   existing log under that rule.
+- `anchorkey.rules`: one TOML rules file per source says where identity lives in its data. The
+  file is closed (any unknown key is a load error, so no similarity-merge setting can be
+  written), and each identity field declares one of three regimes: `user_typed` (the key is the
+  natural key of a typed string), `platform_keyed` (the platform's code is the key, kept
+  verbatim; the typed name beside it is recorded as a label and checked, never keyed) and
+  `curated` (a controlled code; one outside the declared vocabulary is flagged). A redaction
+  path that would remove an identity field is refused.
+- `anchorkey.pipeline`: the reference adapters. Bundled rules files for openSenseMap
+  (`user_typed`), Smart Citizen (`platform_keyed`) and Sensor.Community (`curated`, a control)
+  run through one generic extractor; no per-source code. `redact()` removes declared fields in
+  memory before anything is stored, so a capture records the hash of what was received and the
+  hash of what was kept. `identity_report()` lists, per field, the spelling families, the labels
+  under each key, key-versus-label conflicts, unseen codes and the pairs to review.
 
 ### Changed
 - Python 3.11 or newer is required (was 3.10).
