@@ -100,15 +100,22 @@ def _drop(item: Any, path: str) -> bool:
 
 
 def redact(body: bytes, rules: Rules) -> tuple[bytes, list[str]]:
-    """Return (bytes to store, drop_paths applied). Runs in memory; nothing is written."""
+    """Return (bytes to store, drop_paths actually removed). Runs in memory; nothing is written.
+
+    If no declared path is present in the response, the body is returned exactly as received
+    (and the list is empty), so stored == raw whenever there was nothing to remove.
+    """
     if not rules.drop_paths:
         return body, []
     doc = json.loads(body)
+    removed = set()
     for item in _items(doc, rules):
-        for p in rules.drop_paths:
-            _drop(item, p)
+        if isinstance(item, dict):
+            removed |= {p for p in rules.drop_paths if _drop(item, p)}
+    if not removed:
+        return body, []
     out = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return out, list(rules.drop_paths)
+    return out, [p for p in rules.drop_paths if p in removed]
 
 
 # --------------------------------------------------------------------------- #

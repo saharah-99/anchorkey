@@ -10,8 +10,12 @@ base_url = "https://api.opensensemap.org"
 [governance]
 data_license = "ODC-PDDL-1.0"
 redistributable = true
-drop_paths = []
-note = "Public Domain Dedication and License 1.0: responses are stored as received."
+# Measurements are public domain, but since its December 2026 platform migration a box's detail
+# response also carries its owner's account id (`user`, `userId`) and its MQTT integration
+# settings. They link boxes to an account and carry no identity, so they are removed in memory
+# before anything is stored. Responses without them are stored exactly as received.
+drop_paths = ["user", "userId", "integrations"]
+note = "Public Domain Dedication and License 1.0; account fields removed before storage."
 
 [records]
 items = ""

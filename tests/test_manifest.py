@@ -247,6 +247,21 @@ def _edit_line(d: Path, i: int, **changes):
     (d / "manifest.json").write_text(json.dumps(m, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize("rows, first, last", [
+    ([{"createdAt": "2026-11-29T00:00:19.221Z"}, {"createdAt": "2026-11-29T23:59:37.869Z"}],
+     "2026-11-29T00:00:19.221Z", "2026-11-29T23:59:37.869Z"),
+    # openSenseMap after its December 2026 migration: `time`, space separator, "+00" zone.
+    ([{"time": "2026-12-07 14:35:31.658+00", "value": 33.67}, {"time": "2026-12-07 09:00:00+00"}],
+     "2026-12-07T09:00:00.000Z", "2026-12-07T14:35:31.658Z"),
+    # A time without a zone is kept as given, never assigned one.
+    ([{"time": "2026-12-08 06:49:32"}], "2026-12-08 06:49:32", "2026-12-08 06:49:32"),
+    ([{"value": 1}], None, None),
+])
+def test_measurement_summary_reads_both_formats(rows, first, last):
+    s = mf.measurement_summary(json.dumps(rows).encode())
+    assert (s["record_count"], s["first_observed_at"], s["last_observed_at"]) == (len(rows), first, last)
+
+
 def test_shared_store_needs_store_root(tmp_path):
     store = tmp_path / "step"
     r = Recorder(store / "pull", "pull", source=SOURCE, tool=TOOL, pace=1.1, clock=Clock(),

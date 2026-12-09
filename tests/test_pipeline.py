@@ -3,8 +3,9 @@
 """
 Tests for the reference adapters (anchorkey.pipeline): three identity regimes through one engine.
 
-The Smart Citizen and Sensor.Community responses here are SYNTHETIC: neither source states a data
-licence, so real responses never enter the repository. They copy the real shapes and the cases
+The Smart Citizen and Sensor.Community responses here are SYNTHETIC. Smart Citizen states no data
+licence; Sensor.Community's (DbCL, with the ODbL for the database) asks for attribution and
+share-alike, which this repository does not take on. Real responses never enter the repository. They copy the real shapes and the cases
 that matter (aliases under one platform key, a key-versus-label conflict, a lookalike unit).
 
 Promises:
@@ -106,6 +107,19 @@ def test_redaction_is_deterministic_and_leaves_public_domain_untouched():
     osm = json.dumps(OSM_BOX).encode()
     stored, applied = redact(osm, load_source("opensensemap"))
     assert stored is osm and applied == []
+
+
+def test_opensensemap_account_fields_are_removed_and_absent_ones_change_nothing():
+    """Since its migration a box detail carries the owner's account id; it is dropped. A response
+    without those fields is stored byte for byte as received."""
+    rules = load_source("opensensemap")
+    box = dict(OSM_BOX, user={"id": "a" * 24}, userId="a" * 24, integrations={"mqtt": {"enabled": False}})
+    raw = json.dumps(box).encode()
+    stored, applied = redact(raw, rules)
+    assert applied == ["user", "userId", "integrations"] and b"a" * 24 not in stored
+    assert extract(stored, rules) == extract(raw, rules)
+    partial = json.dumps(dict(OSM_BOX, userId="b" * 24)).encode()
+    assert redact(partial, rules)[1] == ["userId"]
 
 
 def test_two_hashes_in_the_manifest(tmp_path):

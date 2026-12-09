@@ -114,17 +114,42 @@ def host_gap_threshold(pace: float, expected_interval: float) -> float:
     return max(3 * pace, expected_interval + 30)
 
 
-def measurement_summary(body: bytes, time_field: str = "createdAt") -> dict | None:
-    """record_count and first/last observation time for a JSON list of measurements, else None."""
+def _observed(value: Any) -> tuple[dt.datetime | None, str] | None:
+    """(parsed UTC time or None, text to report). Zone-aware times are reported as RFC 3339 UTC so
+    two formats of one source compare; a time without a zone is kept as given, never guessed."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None, value
+    return (t, iso(t)) if t.tzinfo is not None else (None, value)
+
+
+def measurement_summary(body: bytes, time_field: str | tuple[str, ...] = ("createdAt", "time")
+                        ) -> dict | None:
+    """record_count and first/last observation time for a JSON list of measurements, else None.
+
+    ``time_field`` may name several fields; the first one a row has is used. (openSenseMap sent
+    ``createdAt`` until December 2026 and ``time`` after its platform migration.)
+    """
     try:
         rows = json.loads(body)
     except ValueError:
         return None
     if not isinstance(rows, list):
         return None
-    times = sorted(r[time_field] for r in rows if isinstance(r, dict) and time_field in r)
-    return {"record_count": len(rows), "first_observed_at": times[0] if times else None,
-            "last_observed_at": times[-1] if times else None}
+    fields = (time_field,) if isinstance(time_field, str) else tuple(time_field)
+    seen = []
+    for r in rows:
+        if isinstance(r, dict):
+            v = next((r[f] for f in fields if f in r), None)
+            o = _observed(v)
+            if o is not None:
+                seen.append(o)
+    aware = sorted(seen, key=lambda o: o[0]) if seen and all(o[0] for o in seen) else         sorted(seen, key=lambda o: o[1])
+    return {"record_count": len(rows), "first_observed_at": aware[0][1] if aware else None,
+            "last_observed_at": aware[-1][1] if aware else None}
 
 
 # --------------------------------------------------------------------------- #
@@ -156,7 +181,8 @@ class Recorder:
     """
 
     def __init__(self, out_root: Path | str, purpose: str, *, source: dict, tool: dict,
-                 pace: float, row_cap: int | None = None, time_field: str = "createdAt",
+                 pace: float, row_cap: int | None = None,
+                 time_field: str | tuple[str, ...] = ("createdAt", "time"),
                  clock: Callable[[], float] = time.time, run_id: str | None = None,
                  store_root: Path | str | None = None):
         self.clock = clock

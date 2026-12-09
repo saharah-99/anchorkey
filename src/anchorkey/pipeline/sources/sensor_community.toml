@@ -9,12 +9,15 @@ name = "Sensor.Community"
 base_url = "https://data.sensor.community"
 
 [governance]
-data_license = "UNSTATED"
+data_license = "DbCL-1.0"
+# Stated in the sensor.community footer (Legal > DB Contents License): Open Data Commons Database
+# Contents License 1.0, which requires compliance with the ODbL for the database as a whole
+# (attribution; share-alike for anything published that is built from it). Not redistributed
+# here until that use is decided. Coordinates are removed in memory before anything is stored;
+# identity does not need them.
 redistributable = false
-# No data licence found, so responses are never committed or deposited. Coordinates are removed
-# in memory before anything is stored; identity does not need them.
 drop_paths = ["location.latitude", "location.longitude", "location.altitude"]
-note = "No stated data licence: hash-only proof; stored copies are redacted and stay local."
+note = "DbCL-1.0 (with the ODbL for the database). Stored copies are redacted and stay local."
 
 [records]
 items = ""

@@ -60,6 +60,11 @@ them under a placeholder).
   memory before anything is stored, so a capture records the hash of what was received and the
   hash of what was kept. `identity_report()` lists, per field, the spelling families, the labels
   under each key, key-versus-label conflicts, unseen codes and the pairs to review.
+- openSenseMap's platform migration: box detail responses now include the owner's account id
+  (`user`, `userId`) and MQTT settings (`integrations`); the openSenseMap rules file drops them
+  before storage. `redact()` returns a response unchanged when none of the declared fields is
+  present. `manifest.measurement_summary` reads both measurement formats (`createdAt` and the new
+  `time`) and reports times as RFC 3339 UTC.
 
 ### Changed
 - Python 3.11 or newer is required (was 3.10).
