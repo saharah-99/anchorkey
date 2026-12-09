@@ -65,6 +65,10 @@ them under a placeholder).
   before storage. `redact()` returns a response unchanged when none of the declared fields is
   present. `manifest.measurement_summary` reads both measurement formats (`createdAt` and the new
   `time`) and reports times as RFC 3339 UTC.
+- `manifest.clock_verdict()`: which clock a capture may trust. If the source's clock differs from
+  the local one by more than 2 minutes, an independent second server decides; if the two servers
+  disagree, an authoritative UTC source breaks the tie; if no two agree, nothing time-based is
+  computed.
 
 ### Changed
 - Python 3.11 or newer is required (was 3.10).

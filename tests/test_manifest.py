@@ -164,6 +164,38 @@ def test_large_skew_is_flagged_and_now_uses_server_time(tmp_path):
     assert abs(r.now().timestamp() - (T0 + 60.5 - 43200)) < 1.0
 
 
+H12 = 12 * 3600.0
+
+
+@pytest.mark.parametrize("a, b, utc, verdict, offset", [
+    (1.5, None, None, "local_ok", 0.0),                       # within 2 minutes: carry on
+    (-H12, None, None, "needs_second_server", None),          # the laptop 12 h fast: ask B first
+    (-H12, -H12 + 1, None, "servers_agree", -H12 + 0.5),      # A and B agree: use server time
+    (-H12, 0.0, None, "needs_utc_source", None),              # A alone is off: ask UTC
+    (-H12, 0.0, 0.4, "two_of_three", 0.2),                    # B and UTC agree: A's clock is wrong
+    (-H12, 3600.0, -H12 + 2, "two_of_three", -H12 + 1),       # A and UTC agree: B's clock is wrong
+    (-H12, 3600.0, 7200.0, "clock_unresolved", None),         # nothing agrees: compute nothing
+])
+def test_clock_verdict_follows_the_rule(a, b, utc, verdict, offset):
+    assert mf.clock_verdict(a, b, utc) == (verdict, offset)
+
+
+@given(st.floats(-1e6, 1e6), st.floats(-1e6, 1e6) | st.none(), st.floats(-1e6, 1e6) | st.none())
+def test_clock_verdict_never_trusts_a_lone_source(a, b, utc):
+    """An offset is only ever returned when the local clock agrees with A, or when two
+    independent sources agree with each other."""
+    verdict, offset = mf.clock_verdict(a, b, utc)
+    assert verdict in mf.CLOCK_VERDICTS
+    sources = [x for x in (a, b, utc) if x is not None]
+    if offset is None:
+        assert verdict in ("needs_second_server", "needs_utc_source", "clock_unresolved")
+    elif verdict == "local_ok":
+        assert abs(a) <= mf.SKEW_LIMIT_SECONDS
+    else:
+        assert any(abs(x - y) <= mf.SKEW_LIMIT_SECONDS and abs(offset - (x + y) / 2) < 1e-6
+                   for i, x in enumerate(sources) for y in sources[i + 1:])
+
+
 def test_now_needs_a_server_date(tmp_path):
     with pytest.raises(RuntimeError, match="no server Date"):
         recorder(tmp_path).now()

@@ -47,7 +47,8 @@ from typing import Any, Callable, Iterable
 __all__ = [
     "MANIFEST_VERSION", "PURPOSES", "FLAGS", "GAP_KINDS", "HEADER_KEEP", "SKEW_LIMIT_SECONDS",
     "Attempt", "Recorder", "dumps_line", "load_run", "verify_run", "derive_host_gaps",
-    "host_gap_threshold", "measurement_summary", "iso", "parse_iso",
+    "host_gap_threshold", "measurement_summary", "iso", "parse_iso", "clock_verdict",
+    "CLOCK_VERDICTS",
 ]
 
 MANIFEST_VERSION = 1
@@ -58,6 +59,8 @@ FLAGS = ("possible_truncation", "late_arrival", "source_gap", "clock_skew", "hos
 GAP_KINDS = ("host", "source", "network")
 HEADER_KEEP = ("content-type", "content-length", "etag", "last-modified", "cache-control", "date")
 SKEW_LIMIT_SECONDS = 120.0
+CLOCK_VERDICTS = ("local_ok", "needs_second_server", "servers_agree", "needs_utc_source",
+                  "two_of_three", "clock_unresolved")
 
 MANIFEST_REQUIRED = {
     "manifest_version": int, "run_id": str, "purpose": str, "source": dict, "tool": dict,
@@ -107,6 +110,35 @@ def _dumps_manifest(obj: dict) -> str:
 
 def _sha256(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
+
+
+def clock_verdict(server_a: float, server_b: float | None = None, utc: float | None = None, *,
+                  tolerance: float = SKEW_LIMIT_SECONDS) -> tuple[str, float | None]:
+    """Which clock to trust (the workspace clock rule). Each argument is that source's offset from
+    the local clock, in seconds (source time minus local time): `server_a` the server being
+    measured, `server_b` an independent second server, `utc` an authoritative UTC source (NTP).
+
+    Returns (verdict, offset to add to local time), or (verdict, None) when nothing may be computed
+    yet. Verdicts, in the order the rule asks for evidence:
+        local_ok             |A| within tolerance: the local clock is fine (offset 0)
+        needs_second_server  A disagrees with local; ask B before trusting either
+        servers_agree        A and B agree: use their time
+        needs_utc_source     A and B disagree; ask an authoritative UTC source
+        two_of_three         two of A, B and UTC agree: use that time
+        clock_unresolved     no two agree: compute no ages, windows or dates
+    """
+    if abs(server_a) <= tolerance:
+        return "local_ok", 0.0
+    if server_b is None:
+        return "needs_second_server", None
+    if abs(server_a - server_b) <= tolerance:
+        return "servers_agree", (server_a + server_b) / 2
+    if utc is None:
+        return "needs_utc_source", None
+    for x in (server_a, server_b):
+        if abs(x - utc) <= tolerance:
+            return "two_of_three", (x + utc) / 2
+    return "clock_unresolved", None
 
 
 def host_gap_threshold(pace: float, expected_interval: float) -> float:
