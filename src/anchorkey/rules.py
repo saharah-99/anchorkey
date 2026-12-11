@@ -62,7 +62,9 @@ THE FILE
                    base_url with placeholders {entity_id}, {sensor_id}, {from}, {to} (detail: no
                    {from}/{to}; range: all four). A range is split into requests of at most
                    range_max_seconds (sources cap rows per response). range_observed_at lists the
-                   time fields a range row may carry (the first present is used).
+                   time fields a range row may carry (the first present is used). Optional
+                   row_cap: the source's maximum rows per response; a range response that reaches
+                   it is flagged possible_truncation in the capture.
     [noise_filter] mode = "deadband", and one [[noise_filter.bound]] per sensor kind:
                    match, bound, source, [range_min], [range_max]           (optional table)
                    A reading is kept only if it differs from the last kept reading of that
@@ -112,7 +114,7 @@ _TOP = {"schema_version": (int, True), "source": (dict, True), "governance": (di
 _REQUESTS = {"detail": (str, True), "range": (str, True), "range_max_seconds": ((int, float), True),
              "min_seconds_between_requests": ((int, float), True),
              "initial_lookback_seconds": ((int, float), True), "range_observed_at": (list, True),
-             "range_value": (str, True)}
+             "range_value": (str, True), "row_cap": (int, False)}
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 _NUM = (int, float)
 _CADENCE = {"mode": (str, True), "interval_seconds": (_NUM, True), "dormant_after_seconds": (_NUM, True),
@@ -202,6 +204,7 @@ class Requests:
     initial_lookback_seconds: float
     range_observed_at: tuple[str, ...]
     range_value: str
+    row_cap: int | None = None              # the source's maximum rows per response, if known
 
 
 @dataclass(frozen=True)
@@ -403,6 +406,9 @@ def _parse_requests(t: Any, problems: list[str]) -> Requests | None:
         if isinstance(t[k], bool) or t[k] <= 0:
             problems.append(f"[requests]: {k} must be a positive number")
             ok = False
+    if "row_cap" in t and t["row_cap"] <= 0:
+        problems.append("[requests]: row_cap must be a positive number of rows")
+        ok = False
     obs = t["range_observed_at"]
     if not obs or not all(isinstance(x, str) and x for x in obs):
         problems.append("[requests]: range_observed_at lists at least one field name")
@@ -411,7 +417,7 @@ def _parse_requests(t: Any, problems: list[str]) -> Requests | None:
         return None
     return Requests(t["detail"], t["range"], float(t["range_max_seconds"]),
                     float(t["min_seconds_between_requests"]), float(t["initial_lookback_seconds"]),
-                    tuple(obs), t["range_value"])
+                    tuple(obs), t["range_value"], t.get("row_cap"))
 
 
 def _parse_cadence(t: Any, problems: list[str]) -> Cadence | None:

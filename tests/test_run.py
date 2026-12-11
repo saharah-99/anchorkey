@@ -45,13 +45,14 @@ class FakeSource:
         self.boxes, self.new_format, self.now = boxes, new_format, T0
         self.log: list[tuple[str, str]] = []
         self.fail: set[str] = set()                    # path prefixes that answer 500
+        self.fail_purposes: set[str] = set()           # request purposes that answer 500
 
     def visible(self, box, sensor):
         return sorted((t, v) for t, v, up in self.boxes[box][sensor] if up <= self.now)
 
     def fetch(self, path: str, purpose: str):
         self.log.append((purpose, path))
-        if any(path.startswith(f) for f in self.fail):
+        if any(path.startswith(f) for f in self.fail) or purpose in self.fail_purposes:
             return 500, b"Under Maintenance"
         u = urlparse(path)
         parts = u.path.strip("/").split("/")
@@ -246,3 +247,71 @@ def test_the_run_polls_when_cadence_replay_says(tmp_path):
                    (T0 + dt.timedelta(hours=hours)).timestamp())
     assert acted == polls
     assert 21600 in {b - a for a, b in zip(polls, polls[1:])}    # the silence really went dormant
+
+
+# --------------------------------------------------------------------------- #
+# Fixes after the v0.3.0 build review (D-054).
+# --------------------------------------------------------------------------- #
+def late_log(root):
+    p = root / "late_arrivals.jsonl"
+    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+def test_a_failed_recheck_is_retried_not_marked_done(tmp_path):
+    """The review's main finding: a re-check that fails must not count as done."""
+    day = dt.datetime(2026, 12, 1, tzinfo=UTC)
+    gap = (day + dt.timedelta(hours=3), day + dt.timedelta(hours=4))
+    uploaded = day + dt.timedelta(hours=20)
+    src = FakeSource({"b1": {"s1": series(day - dt.timedelta(days=1), day + dt.timedelta(days=3),
+                                          late={gap: uploaded})}})
+    drive(src, tmp_path, 23, ["b1"])                                # through 12-01 22:30
+    src.fail_purposes = {"data_window"}                            # every re-check fails at first
+    drive(src, tmp_path, 3, ["b1"], start=T0 + dt.timedelta(hours=23))
+    src.fail_purposes = set()
+    drive(src, tmp_path, 3, ["b1"], start=T0 + dt.timedelta(hours=26))
+    late = {t for t, _, up in src.boxes["b1"]["s1"] if up == uploaded}
+    assert late <= set(stored_times(tmp_path, "b1", "s1"))
+    assert {r["found_by"] for r in late_log(tmp_path)} == {"recheck"}
+
+
+def test_days_missed_while_offline_are_rechecked_on_return(tmp_path):
+    day = dt.datetime(2026, 12, 1, tzinfo=UTC)
+    gap = (day + dt.timedelta(hours=6), day + dt.timedelta(hours=7))
+    uploaded = day + dt.timedelta(days=1, hours=12)                # arrives while the host is off
+    src = FakeSource({"b1": {"s1": series(day - dt.timedelta(days=1), day + dt.timedelta(days=5),
+                                          late={gap: uploaded})}})
+    drive(src, tmp_path, 23, ["b1"])                                # 12-01, then the host goes off
+    back = day + dt.timedelta(days=3, minutes=30)                  # back on 12-04 00:30
+    drive(src, tmp_path, 2, ["b1"], start=back)
+    late = {t for t, _, up in src.boxes["b1"]["s1"] if up == uploaded}
+    assert late <= set(stored_times(tmp_path, "b1", "s1"))         # caught by the re-check, not a sweep
+    assert {r["found_by"] for r in late_log(tmp_path)} == {"recheck"}
+
+
+def test_per_sensor_dormant_probe_uses_each_sensors_catch_up(tmp_path):
+    from anchorkey.rules import parse_rules
+    text = (Path(__file__).resolve().parents[1] / "src" / "anchorkey" / "pipeline" / "sources"
+            / "opensensemap.toml").read_text(encoding="utf-8").replace('dormant_probe = "per_box"',
+                                                                       'dormant_probe = "per_sensor"')
+    rules = parse_rules(text)
+    silent_from = T0 + dt.timedelta(hours=1)
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(hours=2), silent_from),
+                             "s2": series(T0 - dt.timedelta(hours=2), silent_from)}})
+    reports = []
+    for h in range(20):
+        src.now = T0 + dt.timedelta(hours=h)
+        n = len(src.log)
+        reports.append((run_pass(rules, ["b1"], tmp_path, src.fetch, lambda: src.now), src.log[n:]))
+    probes = [(r, log) for r, log in reports[3:] if r.boxes_dormant_probed]
+    assert probes and all({p for p, _ in log} <= {"data_chunk"} and len(log) == 2 for _, log in probes)
+    assert 2 <= len(probes) <= 3                                   # every 6 h, not every hour
+
+
+def test_a_buffered_reading_older_than_the_checkpoint_is_logged_as_late(tmp_path):
+    stop = T0 + dt.timedelta(minutes=50)                           # last on-time reading 00:50
+    buffered = [(T0 + dt.timedelta(hours=1, minutes=20), 7.0, T0 + dt.timedelta(hours=4))]
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(hours=2), stop) + buffered}})
+    drive(src, tmp_path, 12, ["b1"])
+    log = late_log(tmp_path)
+    assert [r["observed_at"] for r in log] == [iso(buffered[0][0])]
+    assert log[0]["found_by"] in {"detail", "recheck"}

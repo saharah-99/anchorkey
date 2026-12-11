@@ -16,8 +16,9 @@ WHAT A PASS DOES FOR EACH BOX (rules: [cadence] range_catchup, dormant_probe = "
                from now - initial_lookback_seconds.
   active       each sensor caught up from its checkpoint, at most once per interval_seconds, in
                requests of at most range_max_seconds.
-  dormant      (nothing new for dormant_after_seconds) one detail request per box every
-               dormant_interval_seconds. If a sensor shows a reading newer than its checkpoint the
+  dormant      (nothing new for dormant_after_seconds) every dormant_interval_seconds: with
+               dormant_probe = "per_box", one detail request for the whole box; with "per_sensor",
+               each sensor's own catch-up request. If a sensor shows a reading newer than its checkpoint the
                box is awake again and every sensor is caught up from its checkpoint, which also
                fetches readings uploaded late with old timestamps.
   late data    catch-up starts from each sensor's checkpoint, so it never sees a reading whose time
@@ -114,7 +115,11 @@ class _Pass:
             return None
         stored, _ = redact(body, self.rules)
         out = extract(stored, self.rules)
-        self._sink([r for r in out.readings if r["observed_at"] and r["value"] is not None])
+        added = self._sink_rows([r for r in out.readings if r["observed_at"] and r["value"] is not None])
+        # A newest reading that is OLDER than the sensor's checkpoint reached the source after its
+        # window was caught up: a late arrival, logged like the ones a re-check finds.
+        self._late([r for r in added if (c := self.cp.caught_up_to(box, r["sensor_id"])) is not None
+                    and _t(r["observed_at"]) < c], "detail")
         write_identity(self.root, out.observations)          # what each sensor is, for SQL joins
         latest = {r["sensor_id"]: (_t(r["observed_at"]) if r["observed_at"] else None) for r in out.readings}
         b = self.cp.boxes.setdefault(box, {})
@@ -160,55 +165,76 @@ class _Pass:
     def late_checks(self, box: str) -> None:
         """Fetch past days again to catch readings uploaded after their window was fetched.
 
-        Once a day (recheck_previous_day): the whole previous UTC day, for every sensor whose newest
-        reading is on or after that day. A sensor that uploaded anything for that day, however
-        late, has its newest reading on or after it, so none is skipped; sensors silent all day are.
-        Every sweep_days days: the previous sweep_days days, the same way.
-        Readings a re-check adds are late arrivals, logged to late_arrivals.jsonl.
+        recheck_previous_day: every day since the last successfully re-checked one, through
+        yesterday (at most the sweep window, 7 days if no sweep), so a host offline for days leaves
+        no hole. sweep_days = N: every N days, the previous N days. A day both would fetch is
+        fetched once. A day counts as checked only when its fetches succeeded; a failure leaves it
+        for the next pass. Readings a re-check adds are logged to late_arrivals.jsonl.
+
+        No request is needed when every sensor's checkpoint is before the window: anything the box
+        uploads for those days is then newer than the checkpoint, so catch-up fetches it when the box
+        is next active, with nothing to recover here.
         """
         if not (self.c.recheck_previous_day or self.c.sweep_days):
             return
         b = self.cp.boxes.setdefault(box, {})
         today = self.now.date()
-        windows = []
-        if self.c.recheck_previous_day and b.get("rechecked_through", "") < (today - dt.timedelta(days=1)).isoformat():
-            windows.append(("recheck", today - dt.timedelta(days=1), 1))
+        yesterday = today - dt.timedelta(days=1)
+        horizon = self.c.sweep_days or 7
+        days: dict[dt.date, str] = {}
+        if self.c.recheck_previous_day:
+            last = b.get("rechecked_through")
+            start = max(dt.date.fromisoformat(last) + dt.timedelta(days=1) if last else yesterday,
+                        today - dt.timedelta(days=horizon))
+            d = start
+            while d <= yesterday:
+                days[d] = "recheck"
+                d += dt.timedelta(days=1)
+        sweep_due = False
         if self.c.sweep_days:
-            last = b.get("swept_on")
-            if last is None or (today - dt.date.fromisoformat(last)).days >= self.c.sweep_days:
-                windows.append(("sweep", today - dt.timedelta(days=self.c.sweep_days), self.c.sweep_days))
-        if not windows:
+            swept = b.get("swept_on")
+            if swept is None or (today - dt.date.fromisoformat(swept)).days >= self.c.sweep_days:
+                sweep_due = True
+                for k in range(self.c.sweep_days, 0, -1):
+                    days.setdefault(today - dt.timedelta(days=k), "sweep")
+        if not days:
             return
-        first_day = min(w[1] for w in windows)
-        d_first = dt.datetime.combine(first_day, dt.time(), UTC)
-        last_new = self.cp.last_new_at(box)
-        if last_new is not None and last_new < d_first:
-            self._mark(b, windows)                             # silent through every window: no request
+        d_first = dt.datetime.combine(min(days), dt.time(), UTC)
+        cps = [self.cp.caught_up_to(box, s) for s in b.get("sensors", [])]
+        if cps and all(c is not None and c < d_first for c in cps):
+            self._mark(b, days, failed=set(), sweep_due=sweep_due)   # provably nothing to recover
+            self.cp.save(self.root)
             return
         latest = self.detail(box, "detail")
         if latest is None:
-            return
-        for kind, day0, ndays in windows:
-            d0 = dt.datetime.combine(day0, dt.time(), UTC)
-            for sensor, newest in sorted(latest.items()):
-                if newest is None or newest < d0:
-                    continue                                   # nothing reported in or after the window
+            return                                             # retried next pass, nothing marked
+        failed: set[dt.date] = set()
+        for sensor, newest in sorted(latest.items()):
+            todo = [d for d in sorted(days)
+                    if newest is not None and newest >= dt.datetime.combine(d, dt.time(), UTC)]
+            if todo:
                 self.report.rechecked_sensors += 1
-                for k in range(ndays):
-                    a = d0 + dt.timedelta(days=k)
-                    rows = self.range_rows(box, sensor, a, a + dt.timedelta(days=1), "data_window")
-                    if rows is not None:
-                        self._late(self._sink_rows(rows), kind)
-        self._mark(b, windows)
+            for d in todo:
+                a0 = dt.datetime.combine(d, dt.time(), UTC)
+                rows = self.range_rows(box, sensor, a0, a0 + dt.timedelta(days=1), "data_window")
+                if rows is None:
+                    failed.add(d)
+                else:
+                    self._late(self._sink_rows(rows), days[d])
+        self._mark(b, days, failed=failed, sweep_due=sweep_due)
         self.cp.save(self.root)
 
-    def _mark(self, b: dict, windows) -> None:
-        today = self.now.date()
-        for kind, _, _ in windows:
-            if kind == "recheck":
-                b["rechecked_through"] = (today - dt.timedelta(days=1)).isoformat()
-            else:
-                b["swept_on"] = today.isoformat()
+    def _mark(self, b: dict, days: dict, *, failed: set, sweep_due: bool) -> None:
+        """Advance rechecked_through over the days that succeeded, up to the first failure; mark
+        the sweep done only if none of its days failed."""
+        for d in sorted(days):
+            if d in failed:
+                break
+            cur = b.get("rechecked_through")
+            if cur is None or d.isoformat() > cur:
+                b["rechecked_through"] = d.isoformat()
+        if sweep_due and not failed:
+            b["swept_on"] = self.now.date().isoformat()
 
     def _sink_rows(self, rows: list[dict]) -> list[dict]:
         res = write_readings(self.root, rows)
@@ -241,11 +267,13 @@ class _Pass:
             if latest is None:
                 return
             self.cp.record_probe(box, self.now, got_new=True)
+            ok = True
             for s in self.cp.boxes[box]["sensors"]:
-                self.catch_up(box, s)
-            b0 = self.cp.boxes[box]
-            b0["rechecked_through"] = (self.now - dt.timedelta(days=1)).date().isoformat()
-            b0["swept_on"] = self.now.date().isoformat()     # the lookback just fetched these days
+                ok &= self.catch_up(box, s) is not None
+            if ok:                                           # the lookback just fetched these days
+                b0 = self.cp.boxes[box]
+                b0["rechecked_through"] = (self.now - dt.timedelta(days=1)).date().isoformat()
+                b0["swept_on"] = self.now.date().isoformat()
             self._schedule(box)
             self.report.boxes_active += 1
             return
@@ -259,7 +287,20 @@ class _Pass:
             self.late_checks(box)
             return
         failed = False
-        if b.get("dormant"):
+        if b.get("dormant") and self.c.dormant_probe == "per_sensor":
+            # Probe each sensor with its own catch-up request (the rules' per_sensor choice).
+            self.report.boxes_dormant_probed += 1
+            woke = False
+            for s in b["sensors"]:
+                got = self.catch_up(box, s)
+                failed |= got is None
+                woke |= bool(got)
+            if not failed:
+                self.cp.record_probe(box, self.now, got_new=woke)
+                self.cp.save(self.root)
+            if woke:
+                self.report.boxes_woken += 1
+        elif b.get("dormant"):
             self.report.boxes_dormant_probed += 1
             latest = self.detail(box, "detail")
             failed = latest is None

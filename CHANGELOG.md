@@ -109,6 +109,19 @@ them under a placeholder).
 - Packaging metadata uses an SPDX licence expression (`Apache-2.0`) and ships `LICENSE` and `NOTICE`.
 
 ### Fixed
+- `anchorkey run`, after an independent review: a late-data re-check or sweep whose fetch fails is no
+  longer marked done (it is retried next pass); re-checks cover every day since the last successful one,
+  so a host offline for days leaves no hole; a day both checks would fetch is fetched once; the shortcut
+  for silent boxes now relies on the checkpoint, which makes it lossless; first sight marks days checked
+  only if its catch-ups succeeded; `dormant_probe = "per_sensor"` is honoured (it was ignored); a
+  buffered reading older than the checkpoint that appears in a detail response is logged as late.
+- HTTP transport: 429 responses are retried (Retry-After honoured up to a minute); when the second time
+  server is unreachable, NTP stands in for it; the clock check is recorded before a refusal; the source's
+  row cap (new optional `[requests]` `row_cap`) flags possibly truncated responses; the clock record
+  states its sign convention. The CLI sleeps on a monotonic clock.
+- Sink: a revised value is logged to `conflicts.jsonl` once, however often it is fetched again; NaN
+  equals NaN; identity rows keep `None` and the text "None" apart. Atomic file replacement retries for
+  a moment when Windows reports the target as locked (antivirus, indexer).
 - `labels.append` creates the folder of a new ledger, as the CLI's "created if missing" promised.
 - `candidates.levenshtein(a, b, limit)` returned the full distance instead of `limit + 1` when
   the distance exceeded the limit without any single row of the table doing so (for example

@@ -398,10 +398,25 @@ def _resolve_stored(run_dir: Path, rel: PurePosixPath, store_root: Path) -> Path
     return dest if _inside(dest, store_root.resolve()) else None
 
 
+def replace_file(tmp, path, *, attempts: int = 8) -> None:
+    """os.replace with a short retry. On Windows, replacing a file that another process (typically
+    antivirus or the search indexer) has just opened fails with "Access is denied" for a moment;
+    a few retries over about 3 seconds ride that out. Any other error, or a lock that persists, is
+    raised as before."""
+    for k in range(attempts):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if k == attempts - 1:
+                raise
+            time.sleep(0.025 * 2 ** k)
+
+
 def _atomic_write(path: Path, data: bytes) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 # --------------------------------------------------------------------------- #

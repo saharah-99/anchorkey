@@ -39,6 +39,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Iterable
 
+from ..manifest import replace_file
+
 __all__ = ["SinkResult", "record_key", "write_readings", "read_readings", "normalize_time",
            "write_identity"]
 
@@ -61,9 +63,12 @@ def record_key(source: str, entity_id: str, sensor_id: str, observed_at: str) ->
 
 def _same_value(a, b) -> bool:
     try:
-        return Decimal(str(a)) == Decimal(str(b))
+        x, y = Decimal(str(a)), Decimal(str(b))
     except (InvalidOperation, ValueError):
         return str(a) == str(b)
+    if x.is_nan() or y.is_nan():
+        return x.is_nan() and y.is_nan()                       # NaN is the same reading as NaN
+    return x == y
 
 
 def _segment(name: str, what: str) -> str:
@@ -89,7 +94,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def _dumps(row: dict) -> str:
@@ -150,11 +155,21 @@ def write_readings(root: str | Path, readings: Iterable[dict]) -> SinkResult:
             _atomic_write(path, body.encode("utf-8"))
             res.files_written.append(path.relative_to(root).as_posix())
     if conflicts:
+        # Log each disagreement once: a re-check or a repeated window must not count it again.
         log = root / "conflicts.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
+        seen = set()
+        if log.is_file():
+            for line in log.read_text(encoding="utf-8").splitlines():
+                if line:
+                    c = json.loads(line)
+                    seen.add((c["record_key"], json.dumps(c["received"], sort_keys=True)))
         with open(log, "a", encoding="utf-8", newline="\n") as f:
             for c in conflicts:
-                f.write(_dumps(c))
+                k = (c["record_key"], json.dumps(c["received"], sort_keys=True))
+                if k not in seen:
+                    seen.add(k)
+                    f.write(_dumps(c))
     return res
 
 
@@ -185,8 +200,8 @@ def write_identity(root: str | Path, observations: Iterable[dict]) -> int:
         if not o.get("source") or not o.get("entity_id"):
             continue
         sensor = o.get("sensor_id")
-        ident = hashlib.sha256("\x1f".join(str(x) for x in (
-            o["source"], o["entity_id"], sensor, o["field"], o.get("raw"), o.get("label"))).encode()).hexdigest()
+        ident = hashlib.sha256(json.dumps([o["source"], o["entity_id"], sensor, o["field"], o.get("raw"),
+                                           o.get("label")], ensure_ascii=False).encode()).hexdigest()
         row = {"source": o["source"], "entity_id": o["entity_id"], "sensor_id": sensor,
                "field": o["field"], "regime": o["regime"], "raw": o.get("raw"), "key": o.get("key"),
                "label": o.get("label"), "status": o.get("status"), "identity_key": ident}

@@ -178,7 +178,7 @@ def test_all_scored_strings_occur_in_the_citable_snapshot():
 
 
 def test_dropping_bmp200_did_not_manufacture_the_result():
-    """Honesty check: the excluded pair must not have been load-bearing.
+    """Honesty check: the result must not depend on the excluded pair.
 
     bmp200 was dropped because it could not be verified. Removing a TYPO pair SHRINKS the
     typo side, which makes overlap harder to obtain, not easier — so the conclusion cannot
@@ -377,7 +377,7 @@ def test_no_metric_is_close_to_clean():
 
 
 # --------------------------------------------------------------------------- #
-# 6. The alias blind spot — the paper's strongest ADMISSION, held to the same
+# 7. The alias blind spot — the paper's strongest ADMISSION, held to the same
 #    standard as its strongest result.
 #
 # The honest-limits section claims that no blocking rule would ever propose

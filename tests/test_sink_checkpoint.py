@@ -189,3 +189,48 @@ def test_checkpoint_first_would_lose_the_window(tmp_path):
     end = dt.datetime(2026, 12, 5, 11, 0, tzinfo=UTC)
     write_readings(tmp_path, _fetch(cp, end))
     assert len(read_readings(tmp_path, "opensensemap", "b1", "s1")) == 14 < len(WINDOW)
+
+
+# --------------------------------------------------------------------------- #
+# Fixes after the v0.3.0 build review (D-054).
+# --------------------------------------------------------------------------- #
+def test_a_revision_is_logged_once_however_often_it_is_refetched(tmp_path):
+    write_readings(tmp_path, [r(value="13.5")])
+    for _ in range(3):                                  # three re-checks fetch the same revision
+        assert write_readings(tmp_path, [r(value="14.0")]).conflicts == 1
+    lines = (tmp_path / "conflicts.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    write_readings(tmp_path, [r(value="15.0")])         # a different revision is a new line
+    assert len((tmp_path / "conflicts.jsonl").read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_nan_is_the_same_reading_as_nan(tmp_path):
+    write_readings(tmp_path, [r(value="NaN")])
+    res = write_readings(tmp_path, [r(value="nan")])
+    assert (res.duplicates, res.conflicts) == (1, 0)
+
+
+def test_identity_rows_keep_none_and_the_text_none_apart(tmp_path):
+    from anchorkey.pipeline.sink import write_identity
+    base = {"source": "opensensemap", "entity_id": "b1", "sensor_id": "s1", "field": "unit",
+            "regime": "user_typed", "key": None, "status": "missing"}
+    assert write_identity(tmp_path, [{**base, "raw": None, "label": None},
+                                     {**base, "raw": "None", "key": "none", "status": "ok", "label": None}]) == 2
+
+
+def test_a_momentarily_locked_file_is_retried(tmp_path, monkeypatch):
+    """Windows refuses to replace a file another process has just opened; the write retries."""
+    import os
+    from anchorkey import manifest
+    real, calls = os.replace, {"n": 0}
+
+    def flaky(src, dst):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise PermissionError(5, "Access is denied")
+        return real(src, dst)
+
+    monkeypatch.setattr(manifest.os, "replace", flaky)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    write_readings(tmp_path, [r()])
+    assert calls["n"] == 3 and len(read_readings(tmp_path, "opensensemap", "b1", "s1")) == 1

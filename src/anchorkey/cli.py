@@ -74,7 +74,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     out = Path(args.out)
     for n in range(args.passes):
         t = HttpTransport(rules, out / "captures")
-        start = time.time()
+        start = time.monotonic()                     # immune to clock changes while sleeping
         try:
             report = run_pass(rules, entities, out, t.fetch, t.now)
         except ClockUnresolved as exc:
@@ -84,7 +84,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         run_dir = t.close()
         print(json.dumps({"pass": n + 1, "capture_run": run_dir.name, **report.__dict__}, sort_keys=True))
         if n + 1 < args.passes:
-            time.sleep(max(0.0, rules.cadence.interval_seconds - (time.time() - start)))
+            time.sleep(max(0.0, rules.cadence.interval_seconds - (time.monotonic() - start)))
     return 0
 
 

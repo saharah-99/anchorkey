@@ -41,6 +41,7 @@ __all__ = ["HttpTransport", "ClockUnresolved", "http_offset", "ntp_offset"]
 SECOND_SERVER = "https://www.google.com"   # agreed with NTP within 1 s when measured (github.com did not)
 NTP_SERVER = ("time.windows.com", 123)
 RETRIES = 3
+MAX_RETRY_AFTER = 60.0     # seconds: the longest a 429's Retry-After is honoured before giving up
 
 
 class ClockUnresolved(RuntimeError):
@@ -91,6 +92,7 @@ class HttpTransport:
         self.ua = user_agent or f"anchorkey/{__version__} (+https://github.com/saharah-99/anchorkey)"
         self.pace = rules.requests.min_seconds_between_requests
         self.rec = Recorder(capture_root, f"run-{rules.source_id}", pace=self.pace,
+                            row_cap=rules.requests.row_cap,
                             source={"id": rules.source_id, "base_url": rules.base_url,
                                     "data_license": rules.data_license},
                             tool={"anchorkey_version": __version__, "rules_sha256": rules.sha256,
@@ -100,21 +102,34 @@ class HttpTransport:
 
     # -- the clock ------------------------------------------------------------ #
     def _establish_clock(self) -> None:
-        a = http_offset(self.rules.base_url + "/", self.ua)
-        if a is None:
-            raise ClockUnresolved(f"no Date header from {self.rules.base_url}; cannot check the clock")
-        verdict, offset = clock_verdict(a)
-        b = utc = None
-        if verdict == "needs_second_server":
-            b = http_offset(SECOND_SERVER, self.ua)
-            verdict, offset = clock_verdict(a, b)
-            if verdict == "needs_utc_source":
-                utc = ntp_offset()
-                verdict, offset = clock_verdict(a, b, utc)
         r = lambda x: None if x is None else round(x, 1)
+        a = http_offset(self.rules.base_url + "/", self.ua)
+        b = utc = None
+        if a is None:
+            verdict, offset = "clock_unresolved", None          # the source gave no time to check
+        else:
+            verdict, offset = clock_verdict(a)
+            if verdict == "needs_second_server":
+                b = http_offset(SECOND_SERVER, self.ua)
+                if b is None:
+                    # The second server is unreachable: NTP can still stand in for it, but two
+                    # sources must still agree (clock_verdict decides with what it is given).
+                    utc = ntp_offset()
+                    verdict, offset = clock_verdict(a, utc)
+                else:
+                    verdict, offset = clock_verdict(a, b)
+                    if verdict == "needs_utc_source":
+                        utc = ntp_offset()
+                        verdict, offset = clock_verdict(a, b, utc)
+            if offset is None:
+                verdict = "clock_unresolved"
+        # Offsets here are SERVER MINUS LOCAL; per-request clock_skew_seconds in captures.jsonl are
+        # LOCAL MINUS SERVER (MANIFEST-SPEC). The record says so, so nobody adds them up wrongly.
         self.clock = {"verdict": verdict, "offset_seconds": r(offset), "source_offset": r(a),
-                      "second_server_offset": r(b), "utc_offset": r(utc)}
-        self.rec.extra["clock_check"] = self.clock
+                      "second_server": SECOND_SERVER, "second_server_offset": r(b),
+                      "utc_source": f"ntp://{NTP_SERVER[0]}", "utc_offset": r(utc),
+                      "convention": "server minus local, seconds"}
+        self.rec.extra["clock_check"] = self.clock             # recorded before any refusal
         if offset is None:
             raise ClockUnresolved(f"clock_unresolved: {self.clock}")
         self._offset = offset
@@ -133,7 +148,17 @@ class HttpTransport:
         attempts = []
         for n in range(RETRIES):
             if n:
-                time.sleep(5 * n)
+                last = attempts[-1]
+                wait = 5.0 * n
+                if last.status == 429:                          # the source asked us to slow down
+                    ra = {k.lower(): v for k, v in last.headers.items()}.get("retry-after")
+                    try:
+                        wait = max(wait, float(ra)) if ra is not None else wait
+                    except ValueError:
+                        pass
+                    if wait > MAX_RETRY_AFTER:
+                        break
+                time.sleep(wait)
             sent = time.time()
             try:
                 with urllib.request.urlopen(req, timeout=90) as r:
@@ -143,7 +168,7 @@ class HttpTransport:
             except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
                 status, body, hdrs = 0, str(e).encode(), {}
             attempts.append(Attempt(sent, time.time(), status, hdrs, body))
-            if status and status < 500:
+            if status and status < 500 and status != 429:
                 break
         last = attempts[-1]
         stored, applied = last.body, []

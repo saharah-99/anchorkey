@@ -84,22 +84,22 @@ source = "ASAIR AM2302 technical manual V1.0: temperature repeatability 0.2 °C"
 match = { sensor_model = "bme280", unit = "%" }
 bound = 0.02
 range_max = 100
-source = "Bosch BST-BME280-DS001-23: humidity RMS noise 0.02 %RH (resolution 0.008 %RH)"
+source = "Bosch BST-BME280-DS001-24: humidity RMS noise 0.02 %RH (resolution 0.008 %RH)"
 
 [[noise_filter.bound]]
 match = { sensor_model = "bme280", unit = ["°c", "c°", "oc"] }
 bound = 0.01
-source = "Bosch BST-BME280-DS001-23: temperature output resolution 0.01 °C (RMS noise 0.005 °C)"
+source = "Bosch BST-BME280-DS001-24: temperature output resolution 0.01 °C (RMS noise 0.005 °C)"
 
 [[noise_filter.bound]]
 match = { sensor_model = "bme280", unit = "pa" }
 bound = 1.3
-source = "Bosch BST-BME280-DS001-23: pressure RMS noise 1.3 Pa at full bandwidth (resolution 0.18 Pa)"
+source = "Bosch BST-BME280-DS001-24: pressure RMS noise 1.3 Pa at full bandwidth (resolution 0.18 Pa)"
 
 [[noise_filter.bound]]
 match = { sensor_model = "bme280", unit = "hpa" }
 bound = 0.013
-source = "Bosch BST-BME280-DS001-23: pressure RMS noise 1.3 Pa at full bandwidth, in hPa"
+source = "Bosch BST-BME280-DS001-24: pressure RMS noise 1.3 Pa at full bandwidth, in hPa"
 
 [[noise_filter.bound]]
 match = { sensor_model = "sds011", unit = "μg/m3" }
@@ -118,3 +118,4 @@ min_seconds_between_requests = 1.1
 initial_lookback_seconds = 86400
 range_observed_at = ["createdAt", "time"]
 range_value = "value"
+row_cap = 10000

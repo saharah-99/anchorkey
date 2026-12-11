@@ -36,6 +36,8 @@ import json
 import os
 from pathlib import Path
 
+from ..manifest import replace_file
+
 __all__ = ["Checkpoint", "CheckpointError"]
 
 VERSION = 1
@@ -93,7 +95,7 @@ class Checkpoint:
             f.write(json.dumps(doc, sort_keys=True, indent=1, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, p)
+        replace_file(tmp, p)
         return p
 
     # -- sensors ------------------------------------------------------------ #
