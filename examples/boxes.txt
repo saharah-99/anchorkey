@@ -1,0 +1,7 @@
+# openSenseMap boxes for the DuckDB example: owners typed the same parts differently
+60840f5860979a001b06ee71
+65f5ac5e8c845600078c4184
+580771bacd79a20011b5c0cd
+67292906df464500076de659
+698cc0f105a571000840392c
+5e80f01af7afec001b7cc031

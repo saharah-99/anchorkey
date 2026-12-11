@@ -370,3 +370,10 @@ def test_paper2_catalog_loads_as_a_valid_ledger(paper2_ledger, paper2_catalog):
     assert {e.action for e in led.view(as_of=early)} == {"same_as"}
     mapping = labels.export_mapping(led, as_of=now)
     assert len(mapping) == 15 and {r["canonical_key"] for r in mapping if r["resolution"] == "same_as"} == {"hdc1080", "sds011"}
+
+
+def test_append_creates_a_new_ledger_and_its_folder(tmp_path):
+    path = tmp_path / "labels" / "nested" / "opensensemap.jsonl"
+    labels.append(path, {"source": "s", "action": "is_entity", "regime": "user_typed",
+                         "key": "sds011", "evidence": "datasheet"}, recorded_at="2026-12-01T00:00:00Z")
+    assert len(labels.load(path)) == 1

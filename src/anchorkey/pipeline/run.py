@@ -43,7 +43,7 @@ from ..rules import Rules
 from .adapter import extract, redact, resolve
 from .cadence import is_dormant, next_interval
 from .checkpoint import Checkpoint
-from .sink import normalize_time, write_readings
+from .sink import normalize_time, write_identity, write_readings
 
 __all__ = ["PassReport", "run_pass"]
 
@@ -115,6 +115,7 @@ class _Pass:
         stored, _ = redact(body, self.rules)
         out = extract(stored, self.rules)
         self._sink([r for r in out.readings if r["observed_at"] and r["value"] is not None])
+        write_identity(self.root, out.observations)          # what each sensor is, for SQL joins
         latest = {r["sensor_id"]: (_t(r["observed_at"]) if r["observed_at"] else None) for r in out.readings}
         b = self.cp.boxes.setdefault(box, {})
         b["sensors"] = sorted(set(b.get("sensors", [])) | set(latest))

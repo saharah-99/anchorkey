@@ -603,6 +603,7 @@ def append(path: str | Path, record: Mapping, *, recorded_at: str | datetime | N
     # Validate the ledger as it WOULD be, with exactly the bytes about to be written.
     Ledger.from_lines([*raw_lines, line], path)
 
+    Path(path).parent.mkdir(parents=True, exist_ok=True)     # a new ledger may need its folder
     with open(path, "ab") as fh:
         if raw_lines and not raw_lines[-1].endswith(b"\n"):
             fh.write(b"\n")

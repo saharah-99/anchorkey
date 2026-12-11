@@ -5,6 +5,8 @@ The local sink: readings as JSON Lines, one file per sensor per UTC day. Standar
 
     <root>/readings/<source>/<entity_id>/<sensor_id>/<YYYY-MM-DD>.jsonl
 
+    <root>/identity/<source>/<entity_id>.jsonl            (what each sensor is: see write_identity)
+
 IDEMPOTENT BY CONSTRUCTION
     A reading's key is made from the data alone: (source, entity_id, sensor_id, observed_at). No run
     id, no wall-clock time. Writing the same readings twice changes nothing, not even the file
@@ -37,7 +39,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Iterable
 
-__all__ = ["SinkResult", "record_key", "write_readings", "read_readings", "normalize_time"]
+__all__ = ["SinkResult", "record_key", "write_readings", "read_readings", "normalize_time",
+           "write_identity"]
 
 _SAFE = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
@@ -163,3 +166,42 @@ def read_readings(root: str | Path, source: str, entity_id: str, sensor_id: str)
     for f in sorted(folder.glob("*.jsonl")):
         out += [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l]
     return out
+
+
+def write_identity(root: str | Path, observations: Iterable[dict]) -> int:
+    """Store identity observations (from pipeline.extract) so SQL can join readings to keys.
+
+        <root>/identity/<source>/<entity_id>.jsonl
+
+    One row per distinct (sensor, field, raw value, label) ever observed, with the key and status
+    the rules derived from it. Like readings, the row key comes from the data only, so repeating a
+    write changes nothing. A sensor renamed by its owner simply gains a second row; the readings
+    themselves carry no identity, so a join picks the observation it needs.
+    Returns the number of rows added.
+    """
+    root = Path(root)
+    by_file: dict[Path, list[dict]] = {}
+    for o in observations:
+        if not o.get("source") or not o.get("entity_id"):
+            continue
+        sensor = o.get("sensor_id")
+        ident = hashlib.sha256("\x1f".join(str(x) for x in (
+            o["source"], o["entity_id"], sensor, o["field"], o.get("raw"), o.get("label"))).encode()).hexdigest()
+        row = {"source": o["source"], "entity_id": o["entity_id"], "sensor_id": sensor,
+               "field": o["field"], "regime": o["regime"], "raw": o.get("raw"), "key": o.get("key"),
+               "label": o.get("label"), "status": o.get("status"), "identity_key": ident}
+        path = root / "identity" / _segment(o["source"], "source") / f"{_segment(o['entity_id'], 'entity_id')}.jsonl"
+        by_file.setdefault(path, []).append(row)
+    added = 0
+    for path, rows in sorted(by_file.items()):
+        existing = {r["identity_key"]: r for r in (json.loads(l) for l in
+                    (path.read_text(encoding="utf-8").splitlines() if path.is_file() else []) if l)}
+        new = [r for r in rows if r["identity_key"] not in existing]
+        for r in new:
+            existing[r["identity_key"]] = r
+        added += len({r["identity_key"] for r in new})
+        if new:
+            body = "".join(_dumps(r) for r in sorted(existing.values(), key=lambda r: (
+                str(r["sensor_id"]), r["field"], str(r["raw"]), r["identity_key"])))
+            _atomic_write(path, body.encode("utf-8"))
+    return added

@@ -24,6 +24,8 @@ anchorkey = "anchorkey.cli:main"
 # Only the test suite and the figure script need extras.
 dev = ["pytest>=8", "hypothesis>=6"]
 figures = ["matplotlib>=3.7"]
+# Only the SQL example needs DuckDB; the kernel and the pipeline are standard library.
+duckdb = ["duckdb>=2.0"]
 
 [project.urls]
 Homepage = "https://github.com/saharah-99/anchorkey"

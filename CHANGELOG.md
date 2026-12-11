@@ -98,11 +98,18 @@ them under a placeholder).
   `late_arrivals.jsonl`. New optional `[requests]` rules table (URL templates, chunk size, pacing).
   The run's schedule is `pipeline.cadence` itself, so it polls exactly when `replay` says.
 
+- See the data in SQL: `examples/duckdb_join.py` and `examples/sql/what_was_measured.sql` join what
+  `anchorkey run` stored to a label ledger exported with `export_mapping`, in DuckDB: typed name, natural
+  key, part (or "(awaiting review)"), unit, readings. The run now also stores what each sensor is
+  (`identity/<source>/<entity>.jsonl`, keyed by the data like the readings). New optional extra:
+  `pip install -e ".[duckdb]"`; the kernel and the pipeline still need nothing outside the standard library.
+
 ### Changed
 - Python 3.11 or newer is required (was 3.10).
 - Packaging metadata uses an SPDX licence expression (`Apache-2.0`) and ships `LICENSE` and `NOTICE`.
 
 ### Fixed
+- `labels.append` creates the folder of a new ledger, as the CLI's "created if missing" promised.
 - `candidates.levenshtein(a, b, limit)` returned the full distance instead of `limit + 1` when
   the distance exceeded the limit without any single row of the table doing so (for example
   `("1aaaa11", "1111aaaa", 3)` gave 5). The review queue was not affected: it only asks whether
