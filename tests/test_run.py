@@ -1,0 +1,248 @@
+# anchorkey: research/educational reference implementation for a technical paper series.
+# Provided as-is under Apache-2.0 (no warranty); a personal learning project, not a commercial product.
+"""
+Tests for `anchorkey run` (pipeline.run) against a simulated openSenseMap.
+
+Each simulated reading has a time and an UPLOAD time, so the source can deliver readings late,
+as a buffering device or a platform outage does. The run is driven pass by pass with a controlled
+clock, using the bundled openSenseMap rules (hourly range-catchup, per-box dormant probes every 6 h,
+daily re-check of the previous day, 7-day sweep).
+
+Promises:
+  * NOTHING ON TIME IS LOST, and repeating a pass changes nothing.
+  * LATE DATA IS CAUGHT: hours late by the daily re-check, days late by the sweep, and every late
+    reading found is logged with when it was found.
+  * A DORMANT BOX COSTS ONLY ITS PROBES, and its backlog is fetched when it wakes.
+  * A FAILED REQUEST LOSES NOTHING: the checkpoint stays at the last success.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from anchorkey.pipeline import load_source
+from anchorkey.pipeline.run import run_pass
+from anchorkey.pipeline.sink import read_readings
+
+UTC = dt.timezone.utc
+T0 = dt.datetime(2026, 12, 1, 0, 30, tzinfo=UTC)
+RULES = load_source("opensensemap")
+
+
+def iso(t: dt.datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+class FakeSource:
+    """boxes: {box: {sensor: [(time, value, uploaded_at)]}}; serves what was uploaded by `now`."""
+
+    def __init__(self, boxes, new_format=False):
+        self.boxes, self.new_format, self.now = boxes, new_format, T0
+        self.log: list[tuple[str, str]] = []
+        self.fail: set[str] = set()                    # path prefixes that answer 500
+
+    def visible(self, box, sensor):
+        return sorted((t, v) for t, v, up in self.boxes[box][sensor] if up <= self.now)
+
+    def fetch(self, path: str, purpose: str):
+        self.log.append((purpose, path))
+        if any(path.startswith(f) for f in self.fail):
+            return 500, b"Under Maintenance"
+        u = urlparse(path)
+        parts = u.path.strip("/").split("/")
+        box = parts[1]
+        if len(parts) == 2:                             # detail
+            sensors = []
+            for s in self.boxes[box]:
+                vis = self.visible(box, s)
+                lm = {"createdAt": iso(vis[-1][0]), "value": f"{vis[-1][1]:.2f}"} if vis else None
+                sensors.append({"_id": s, "sensorType": "SDS011", "unit": "µg/m³", "title": "PM10",
+                                **({"lastMeasurement": lm} if lm else {})})
+            return 200, json.dumps({"_id": box, "userId": "secret-account", "sensors": sensors}).encode()
+        sensor = parts[3]
+        q = parse_qs(u.query)
+        a = dt.datetime.fromisoformat(q["from-date"][0].replace("Z", "+00:00"))
+        b = dt.datetime.fromisoformat(q["to-date"][0].replace("Z", "+00:00"))
+        rows = [r for r in self.visible(box, sensor) if a <= r[0] <= b]
+        if self.new_format:
+            body = [{"time": r[0].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + "+00", "value": r[1]} for r in rows]
+        else:
+            body = [{"createdAt": iso(r[0]), "value": f"{r[1]:.2f}"} for r in rows]
+        return 200, json.dumps(body[::-1]).encode()     # the API returns newest first
+
+    def requests(self, purpose=None):
+        return sum(1 for p, _ in self.log if purpose is None or p == purpose)
+
+
+def series(start, end, every=150, late=None):
+    """Readings every `every` s in [start, end); uploaded 10 s after their time unless `late` maps
+    a (lo, hi) time range to its upload time."""
+    out, t, i = [], start, 0
+    while t < end:
+        up = t + dt.timedelta(seconds=10)
+        for (lo, hi), when in (late or {}).items():
+            if lo <= t < hi:
+                up = when
+        out.append((t, float(i % 97), up))
+        t += dt.timedelta(seconds=every)
+        i += 1
+    return out
+
+
+def drive(src, root, hours, entities, start=T0):
+    reports = []
+    for h in range(hours):
+        src.now = start + dt.timedelta(hours=h)
+        reports.append(run_pass(RULES, entities, root, src.fetch, lambda: src.now))
+    return reports
+
+
+def stored_times(root, box, sensor):
+    return [dt.datetime.fromisoformat(r["observed_at"].replace("Z", "+00:00"))
+            for r in read_readings(root, "opensensemap", box, sensor)]
+
+
+def expected(src, box, sensor, before):
+    return sorted(t for t, _, up in src.boxes[box][sensor] if t < before)
+
+
+# --------------------------------------------------------------------------- #
+def test_on_time_readings_are_all_stored_and_requests_are_hourly(tmp_path):
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(days=1), T0 + dt.timedelta(hours=12)),
+                             "s2": series(T0 - dt.timedelta(days=1), T0 + dt.timedelta(hours=12))}})
+    drive(src, tmp_path, 12, ["b1"])
+    end = T0 + dt.timedelta(hours=11)
+    for s in ("s1", "s2"):
+        got = [t for t in stored_times(tmp_path, "b1", s) if t <= end]
+        assert got == [t for t in expected(src, "b1", s, end) if t >= T0 - dt.timedelta(days=1)]
+    # first pass: 1 detail + 2 sensors x 1 lookback chunk; then 2 range requests per hour
+    assert src.requests("data_chunk") == 2 + 2 * 11
+    assert src.requests("detail") == 1          # first sight only: an active box is never probed
+    assert not (tmp_path / "late_arrivals.jsonl").exists()
+
+
+def test_repeating_a_pass_changes_nothing(tmp_path):
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(hours=3), T0)}})
+    run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+    before = {p: p.read_bytes() for p in (tmp_path / "readings").rglob("*.jsonl")}
+    rep = run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+    assert rep.added == 0
+    assert {p: p.read_bytes() for p in (tmp_path / "readings").rglob("*.jsonl")} == before
+
+
+def test_detail_responses_are_redacted_before_storage(tmp_path):
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(hours=1), T0)}})
+    run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+    for p in tmp_path.rglob("*"):
+        if p.is_file():
+            assert b"secret-account" not in p.read_bytes()
+
+
+def test_hours_late_readings_are_caught_by_the_daily_recheck(tmp_path):
+    day = dt.datetime(2026, 12, 1, tzinfo=UTC)
+    gap = (day + dt.timedelta(hours=3), day + dt.timedelta(hours=5))
+    uploaded = day + dt.timedelta(hours=21)                        # buffered, sent 16-18 h late
+    src = FakeSource({"b1": {"s1": series(day - dt.timedelta(days=1), day + dt.timedelta(days=2),
+                                          late={gap: uploaded})}})
+    drive(src, tmp_path, 30, ["b1"])                               # through 12-02 05:30
+    got = set(stored_times(tmp_path, "b1", "s1"))
+    late = {t for t, _, up in src.boxes["b1"]["s1"] if up == uploaded}
+    assert late and late <= got                                     # every late reading is stored
+    log = [json.loads(l) for l in (tmp_path / "late_arrivals.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {dt.datetime.fromisoformat(r["observed_at"].replace("Z", "+00:00")) for r in log} == late
+    assert {r["found_by"] for r in log} == {"recheck"}
+
+
+def test_interleaved_late_readings_are_caught_too(tmp_path):
+    """One missing reading inside an hour that otherwise arrived: no visible gap to look for."""
+    day = dt.datetime(2026, 12, 1, tzinfo=UTC)
+    one = (day + dt.timedelta(hours=4, minutes=5), day + dt.timedelta(hours=4, minutes=7))
+    src = FakeSource({"b1": {"s1": series(day - dt.timedelta(days=1), day + dt.timedelta(days=2),
+                                          late={one: day + dt.timedelta(hours=12)})}})
+    drive(src, tmp_path, 30, ["b1"])
+    late = {t for t, _, up in src.boxes["b1"]["s1"] if up == day + dt.timedelta(hours=12)}
+    assert len(late) == 1 and late <= set(stored_times(tmp_path, "b1", "s1"))
+
+
+def test_days_late_readings_are_caught_by_the_sweep(tmp_path):
+    day = dt.datetime(2026, 12, 1, tzinfo=UTC)
+    window = (day + dt.timedelta(hours=2), day + dt.timedelta(hours=3))
+    uploaded = day + dt.timedelta(days=3, hours=6)                 # 3 days late: past the recheck
+    src = FakeSource({"b1": {"s1": series(day - dt.timedelta(days=1), day + dt.timedelta(days=9),
+                                          late={window: uploaded})}})
+    drive(src, tmp_path, 24 * 8 + 2, ["b1"])
+    late = {t for t, _, up in src.boxes["b1"]["s1"] if up == uploaded}
+    assert late <= set(stored_times(tmp_path, "b1", "s1"))
+    log = [json.loads(l) for l in (tmp_path / "late_arrivals.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {r["found_by"] for r in log} == {"sweep"}
+
+
+def test_dormant_box_costs_only_probes_and_its_backlog_is_fetched_on_wake(tmp_path):
+    silent_from, wake = T0 + dt.timedelta(hours=1), T0 + dt.timedelta(hours=20)
+    buffered = series(silent_from, wake, late={(silent_from, wake): wake})   # uploaded on wake
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(hours=2), silent_from) + buffered
+                             + series(wake, T0 + dt.timedelta(hours=30))}})
+    reports = drive(src, tmp_path, 30, ["b1"])
+    dormant_hours = [r for r in reports[3:19]]
+    assert sum(r.boxes_dormant_probed for r in dormant_hours) <= 3    # every 6 h, not every hour
+    assert sum(r.requests.get("data_chunk", 0) for r in dormant_hours) == 0
+    assert any(r.boxes_woken for r in reports)
+    assert set(t for t, _, _ in buffered) <= set(stored_times(tmp_path, "b1", "s1"))
+
+
+def test_a_failed_request_loses_nothing(tmp_path):
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(days=1), T0 + dt.timedelta(hours=6))}})
+    drive(src, tmp_path, 2, ["b1"])
+    src.fail = {"/boxes/b1/data/"}
+    drive(src, tmp_path, 2, ["b1"], start=T0 + dt.timedelta(hours=2))      # two hours of 500s
+    src.fail = set()
+    drive(src, tmp_path, 2, ["b1"], start=T0 + dt.timedelta(hours=4))
+    end = T0 + dt.timedelta(hours=5)
+    got = [t for t in stored_times(tmp_path, "b1", "s1") if t <= end]
+    assert got == [t for t in expected(src, "b1", "s1", end) if t >= T0 - dt.timedelta(days=1)]
+
+
+def test_both_openSenseMap_formats_store_the_same(tmp_path):
+    data = {"b1": {"s1": series(T0 - dt.timedelta(hours=2), T0)}}
+    a, b = FakeSource(data), FakeSource(data, new_format=True)
+    run_pass(RULES, ["b1"], tmp_path / "a", a.fetch, lambda: a.now)
+    run_pass(RULES, ["b1"], tmp_path / "b", b.fetch, lambda: b.now)
+    assert stored_times(tmp_path / "a", "b1", "s1") == stored_times(tmp_path / "b", "b1", "s1")
+
+
+def test_run_needs_server_time_and_the_right_tables(tmp_path):
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(hours=1), T0)}})
+    with pytest.raises(ValueError, match="timezone-aware"):
+        run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: dt.datetime(2026, 12, 1))
+    with pytest.raises(ValueError, match="need \\[cadence\\] and \\[requests\\]"):
+        run_pass(load_source("smartcitizen"), ["b1"], tmp_path, src.fetch, lambda: src.now)
+
+
+def test_the_run_polls_when_cadence_replay_says(tmp_path):
+    """The schedule has one definition: the run acts on a box (catch-up, or a probe while dormant)
+    at exactly the poll times pipeline.cadence.replay computes for the same timeline. Passes fall
+    on whole hours and both intervals are whole hours, so the two must coincide exactly."""
+    from anchorkey.pipeline.cadence import replay
+    on = series(T0 - dt.timedelta(hours=2), T0 + dt.timedelta(hours=3))
+    data = on + series(T0 + dt.timedelta(hours=17), T0 + dt.timedelta(hours=40))
+    src = FakeSource({"b1": {"s1": data}})
+    hours = 40
+    acted = []
+    for h in range(1, hours):
+        src.now = T0 + dt.timedelta(hours=h)
+        if h == 1:                                       # first sight happens at T0
+            src.now = T0
+            run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+            src.now = T0 + dt.timedelta(hours=1)
+        rep = run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+        if rep.boxes_active or rep.boxes_dormant_probed:
+            acted.append(src.now.timestamp())
+    polls = replay(RULES.cadence, [t.timestamp() for t, _, _ in data], T0.timestamp(),
+                   (T0 + dt.timedelta(hours=hours)).timestamp())
+    assert acted == polls
+    assert 21600 in {b - a for a, b in zip(polls, polls[1:])}    # the silence really went dormant

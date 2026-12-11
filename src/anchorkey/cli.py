@@ -5,6 +5,7 @@ cli.py — the `anchorkey` command. Standard library only (argparse).
 
     anchorkey labels validate LEDGER [LEDGER ...]
     anchorkey labels add LEDGER --source S --action A [--regime R --key K ...] --evidence E
+    anchorkey run --source opensensemap --entities BOXES.txt --out DIR [--passes N]
 
 `validate` exits 0 when every ledger is valid and 1 otherwise, so it can gate a CI job or a
 pre-commit hook. `add` checks the new verdict against the whole ledger before writing it, then
@@ -14,7 +15,10 @@ reads the file back.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import time
+from pathlib import Path
 
 from . import labels
 
@@ -53,6 +57,37 @@ def _cmd_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_run(args: argparse.Namespace) -> int:
+    """Poll the listed boxes on the rules' cadence, storing readings in OUT (see pipeline.run).
+    Runs on your machine, for your own use; it is not a service."""
+    from .pipeline import load_source
+    from .pipeline.run import run_pass
+    from .pipeline.transport import ClockUnresolved, HttpTransport
+    from .rules import load_rules
+
+    rules = load_rules(args.rules) if args.rules else load_source(args.source)
+    entities = [l.strip() for l in Path(args.entities).read_text(encoding="utf-8").splitlines()
+                if l.strip() and not l.lstrip().startswith("#")]
+    if not entities:
+        print("no entities listed", file=sys.stderr)
+        return 1
+    out = Path(args.out)
+    for n in range(args.passes):
+        t = HttpTransport(rules, out / "captures")
+        start = time.time()
+        try:
+            report = run_pass(rules, entities, out, t.fetch, t.now)
+        except ClockUnresolved as exc:
+            t.close()
+            print(f"REFUSED: {exc}", file=sys.stderr)
+            return 2
+        run_dir = t.close()
+        print(json.dumps({"pass": n + 1, "capture_run": run_dir.name, **report.__dict__}, sort_keys=True))
+        if n + 1 < args.passes:
+            time.sleep(max(0.0, rules.cadence.interval_seconds - (time.time() - start)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="anchorkey", description="anchorkey command-line tools")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -83,6 +118,15 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--recorded-at", dest="recorded_at",
                    help="UTC transaction time (default: now from the local clock)")
     a.set_defaults(func=_cmd_add)
+
+    r = sub.add_parser("run", help="poll boxes on the rules' cadence into a local store")
+    src = r.add_mutually_exclusive_group(required=True)
+    src.add_argument("--source", help="a bundled rules file, e.g. opensensemap")
+    src.add_argument("--rules", help="path to a rules file")
+    r.add_argument("--entities", required=True, help="text file: one box id per line (# comments)")
+    r.add_argument("--out", required=True, help="folder for readings, state and captures")
+    r.add_argument("--passes", type=int, default=1, help="passes to run, one per interval (default 1)")
+    r.set_defaults(func=_cmd_run)
     return parser
 
 

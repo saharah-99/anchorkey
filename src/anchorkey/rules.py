@@ -48,9 +48,21 @@ THE FILE
                    Once nothing new has arrived for dormant_after_seconds, poll every
                    dormant_interval_seconds; new data returns the schedule to interval_seconds.
                    `dormant_probe` = "per_sensor" (default) or "per_box".
+                   LATE DATA (readings uploaded after their time window was fetched):
+                   `recheck_previous_day` = true fetches the whole previous UTC day again, once a
+                   day, for every sensor that reported on or after it; `sweep_days` = N (0 = off)
+                   fetches the previous N days again once every N days. Catch-up alone cannot see
+                   a reading whose time is before the point already caught up to.
                    The back-off is driven only by the ABSENCE of new readings, never by their
                    values: slowing down because values look flat delays spike detection by hours
                    (Paper 3), so there is no key for it.
+    [requests]     detail, range, range_max_seconds, min_seconds_between_requests,
+                   initial_lookback_seconds, range_observed_at, range_value  (optional table)
+                   What `anchorkey run` asks for. `detail` and `range` are URL paths under
+                   base_url with placeholders {entity_id}, {sensor_id}, {from}, {to} (detail: no
+                   {from}/{to}; range: all four). A range is split into requests of at most
+                   range_max_seconds (sources cap rows per response). range_observed_at lists the
+                   time fields a range row may carry (the first present is used).
     [noise_filter] mode = "deadband", and one [[noise_filter.bound]] per sensor kind:
                    match, bound, source, [range_min], [range_max]           (optional table)
                    A reading is kept only if it differs from the last kept reading of that
@@ -79,7 +91,8 @@ from typing import Any, Mapping
 from .labels import REGIMES, _check_key
 
 __all__ = ["SCHEMA_VERSION", "SCOPES", "CONFLICT_CHECKS", "CADENCE_MODES", "DORMANT_PROBES",
-           "Rules", "IdentityField", "Cadence", "NoiseBound", "RulesError", "load_rules", "parse_rules"]
+           "Rules", "IdentityField", "Cadence", "NoiseBound", "Requests", "RulesError", "load_rules",
+           "parse_rules"]
 
 SCHEMA_VERSION = 1
 SCOPES = ("item", "sensor")
@@ -95,10 +108,16 @@ _SOURCE_ID = re.compile(r"^[a-z0-9][a-z0-9_\-]*$")
 # table -> {key: (type, required)}
 _TOP = {"schema_version": (int, True), "source": (dict, True), "governance": (dict, True),
         "records": (dict, True), "identity": (dict, True), "cadence": (dict, False),
-        "noise_filter": (dict, False)}
+        "noise_filter": (dict, False), "requests": (dict, False)}
+_REQUESTS = {"detail": (str, True), "range": (str, True), "range_max_seconds": ((int, float), True),
+             "min_seconds_between_requests": ((int, float), True),
+             "initial_lookback_seconds": ((int, float), True), "range_observed_at": (list, True),
+             "range_value": (str, True)}
+_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 _NUM = (int, float)
 _CADENCE = {"mode": (str, True), "interval_seconds": (_NUM, True), "dormant_after_seconds": (_NUM, True),
-            "dormant_interval_seconds": (_NUM, True), "dormant_probe": (str, False)}
+            "dormant_interval_seconds": (_NUM, True), "dormant_probe": (str, False),
+            "recheck_previous_day": (bool, False), "sweep_days": (int, False)}
 _NOISE = {"mode": (str, True), "bound": (list, True)}
 _BOUND = {"match": (dict, True), "bound": (_NUM, True), "source": (str, True),
           "range_min": (_NUM, False), "range_max": (_NUM, False)}
@@ -158,6 +177,8 @@ class Cadence:
     dormant_after_seconds: float
     dormant_interval_seconds: float
     dormant_probe: str = "per_sensor"
+    recheck_previous_day: bool = False
+    sweep_days: int = 0
 
 
 @dataclass(frozen=True)
@@ -173,6 +194,17 @@ class NoiseBound:
 
 
 @dataclass(frozen=True)
+class Requests:
+    detail: str
+    range: str
+    range_max_seconds: float
+    min_seconds_between_requests: float
+    initial_lookback_seconds: float
+    range_observed_at: tuple[str, ...]
+    range_value: str
+
+
+@dataclass(frozen=True)
 class Rules:
     source_id: str
     base_url: str
@@ -185,6 +217,7 @@ class Rules:
     sha256: str                          # of the rules file bytes; pin it in a run manifest
     cadence: Cadence | None = None
     noise_bounds: tuple[NoiseBound, ...] = ()
+    requests: Requests | None = None
 
     def noise_bound(self, keys: Mapping[str, str | None]) -> NoiseBound | None:
         """The bound whose match covers these identity keys (at most one can), else None."""
@@ -339,13 +372,46 @@ def parse_rules(text: str | bytes, *, name: str = "rules") -> Rules:
 
     cadence = _parse_cadence(doc.get("cadence"), problems)
     noise = _parse_noise(doc.get("noise_filter"), {f.name: f for f in fields}, problems)
+    requests = _parse_requests(doc.get("requests"), problems)
 
     if problems:
         raise RulesError(problems, name)
     return Rules(source_id=src["id"], base_url=src["base_url"], name=src.get("name"),
                  data_license=gov["data_license"], redistributable=gov["redistributable"],
                  drop_paths=drop, records=MappingProxyType(dict(rec)), identity=tuple(fields),
-                 sha256=hashlib.sha256(raw).hexdigest(), cadence=cadence, noise_bounds=noise)
+                 sha256=hashlib.sha256(raw).hexdigest(), cadence=cadence, noise_bounds=noise,
+                 requests=requests)
+
+
+def _parse_requests(t: Any, problems: list[str]) -> Requests | None:
+    if t is None:
+        return None
+    if not _check_table("[requests]", t, _REQUESTS, problems):
+        return None
+    ok = True
+    for k, need in (("detail", {"entity_id"}), ("range", {"entity_id", "sensor_id", "from", "to"})):
+        v = t[k]
+        names = set(_PLACEHOLDER.findall(v))
+        if not v.startswith("/") or "://" in v:
+            problems.append(f"[requests]: {k} must be a path under base_url, starting with /")
+            ok = False
+        if names != need:
+            problems.append(f"[requests]: {k} must use exactly the placeholders "
+                            f"{', '.join('{' + n + '}' for n in sorted(need))}")
+            ok = False
+    for k in ("range_max_seconds", "min_seconds_between_requests", "initial_lookback_seconds"):
+        if isinstance(t[k], bool) or t[k] <= 0:
+            problems.append(f"[requests]: {k} must be a positive number")
+            ok = False
+    obs = t["range_observed_at"]
+    if not obs or not all(isinstance(x, str) and x for x in obs):
+        problems.append("[requests]: range_observed_at lists at least one field name")
+        ok = False
+    if not ok:
+        return None
+    return Requests(t["detail"], t["range"], float(t["range_max_seconds"]),
+                    float(t["min_seconds_between_requests"]), float(t["initial_lookback_seconds"]),
+                    tuple(obs), t["range_value"])
 
 
 def _parse_cadence(t: Any, problems: list[str]) -> Cadence | None:
@@ -369,7 +435,13 @@ def _parse_cadence(t: Any, problems: list[str]) -> Cadence | None:
         problems.append("[cadence]: interval_seconds must not exceed dormant_after_seconds or "
                         "dormant_interval_seconds (dormancy can only slow polling down)")
         ok = False
-    return Cadence(t["mode"], float(iv), float(after), float(dorm), probe) if ok else None
+    sweep = t.get("sweep_days", 0)
+    if sweep < 0 or sweep == 1:
+        problems.append("[cadence]: sweep_days is 0 (off) or at least 2 (the previous day is "
+                        "recheck_previous_day's job)")
+        ok = False
+    return Cadence(t["mode"], float(iv), float(after), float(dorm), probe,
+                   bool(t.get("recheck_previous_day", False)), int(sweep)) if ok else None
 
 
 def _parse_noise(t: Any, fields: dict, problems: list[str]) -> tuple[NoiseBound, ...]:

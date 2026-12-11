@@ -102,6 +102,9 @@ def test_no_value_driven_backoff_can_be_expressed(line):
     (("dormant_after_seconds = 3600", "dormant_after_seconds = 60"), "can only slow polling down"),
     (("interval_seconds = 3600", "interval_seconds = true"), "must be number"),
     (("interval_seconds = 3600", 'interval_seconds = 3600\ndormant_probe = "per_city"'), "dormant_probe"),
+    (("interval_seconds = 3600", "interval_seconds = 3600\nsweep_days = 1"), "sweep_days"),
+    (("interval_seconds = 3600", "interval_seconds = 3600\nsweep_days = 7.5"), "must be int"),
+    (("interval_seconds = 3600", 'interval_seconds = 3600\nrecheck_previous_day = "yes"'), "must be bool"),
 ])
 def test_cadence_validation(change, expect):
     probs = errors(BASE + CADENCE.replace(*change))
@@ -200,7 +203,8 @@ def test_bounds_join_on_identity_keys_not_strings():
 
 def test_bundled_opensensemap_rules_carry_the_agreed_settings():
     r = load_source("opensensemap")
-    assert r.cadence == Cadence("range_catchup", 3600.0, 3600.0, 21600.0, "per_box")
+    assert r.cadence == Cadence("range_catchup", 3600.0, 3600.0, 21600.0, "per_box",
+                                recheck_previous_day=True, sweep_days=7)
     assert r.noise_bound({"sensor_model": "dht22", "unit": "%"}).range_max == 99.9
     assert r.noise_bound({"sensor_model": "bme280", "unit": "hpa"}).bound == pytest.approx(0.013)
     assert all(b.source for b in r.noise_bounds)

@@ -47,6 +47,11 @@ interval_seconds = 3600
 dormant_after_seconds = 3600
 dormant_interval_seconds = 21600
 dormant_probe = "per_box"
+# Late data: every day, fetch the whole previous UTC day again for every sensor that reported on or
+# after it (catches anything uploaded up to about a day late, wherever it falls in that day); every
+# 7 days, fetch the previous 7 days again. Readings these find are logged as late arrivals.
+recheck_previous_day = true
+sweep_days = 7
 
 # Deadband bounds from the manufacturers' datasheets: the repeatability where one is given,
 # otherwise the larger of the RMS noise and the output resolution. Matched on identity keys.
@@ -101,3 +106,15 @@ match = { sensor_model = "sds011", unit = "μg/m3" }
 bound = 0.3
 range_max = 999.9
 source = "Nova Fitness SDS011 specification V1.3: resolution 0.3 µg/m³; range 0-999.9 µg/m³"
+
+# What `anchorkey run` asks for. Daily chunks keep a busy sensor under the API's 10,000-row cap
+# (the busiest sensor-day seen had 3,991 readings). Range rows carry `createdAt` before the
+# December 2026 migration and `time` after it.
+[requests]
+detail = "/boxes/{entity_id}"
+range = "/boxes/{entity_id}/data/{sensor_id}?format=json&from-date={from}&to-date={to}"
+range_max_seconds = 86400
+min_seconds_between_requests = 1.1
+initial_lookback_seconds = 86400
+range_observed_at = ["createdAt", "time"]
+range_value = "value"

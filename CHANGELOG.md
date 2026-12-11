@@ -79,6 +79,25 @@ them under a placeholder).
   bundled openSenseMap rules poll hourly (every 6 hours once silent for an hour) and carry deadband
   bounds from the HDC1080, AM2302 (DHT22), BME280 and SDS011 datasheets.
 
+- `anchorkey.pipeline.sink`: a local JSON Lines store, one file per sensor per UTC day. A reading's
+  key comes from the data alone (source, entity, sensor, time), so writing the same readings again,
+  in any order or batching, leaves the files byte for byte unchanged. A reading that comes back with
+  a different value is kept as first seen and logged to `conflicts.jsonl`; values are compared as
+  numbers where possible. Files are replaced atomically.
+- `anchorkey.pipeline.checkpoint`: per-sensor `caught_up_to` and per-box probe times, saved
+  atomically, refusing to move backwards. Written after the sink, so a crash between the two
+  repeats a window instead of losing it.
+
+- `anchorkey run --source S --entities FILE --out DIR [--passes N]`: polls a list of boxes on the rules'
+  cadence into the local sink, on your own machine. Each pass is a recorded capture (anchorkey.manifest;
+  detail responses redacted first) and starts by checking the local clock against the source's, a
+  second server and NTP. Active boxes are caught up from each sensor's checkpoint; dormant boxes get
+  one probe per box; a failed request never counts as silence. Late data: `[cadence]`
+  `recheck_previous_day` fetches the previous day again daily and `sweep_days` the previous N days
+  every N days, for sensors that reported in that window; readings found that way are logged to
+  `late_arrivals.jsonl`. New optional `[requests]` rules table (URL templates, chunk size, pacing).
+  The run's schedule is `pipeline.cadence` itself, so it polls exactly when `replay` says.
+
 ### Changed
 - Python 3.11 or newer is required (was 3.10).
 - Packaging metadata uses an SPDX licence expression (`Apache-2.0`) and ships `LICENSE` and `NOTICE`.

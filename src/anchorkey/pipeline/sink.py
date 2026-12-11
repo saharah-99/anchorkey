@@ -1,0 +1,165 @@
+# anchorkey: research/educational reference implementation for a technical paper series.
+# Provided as-is under Apache-2.0 (no warranty); a personal learning project, not a commercial product.
+"""
+The local sink: readings as JSON Lines, one file per sensor per UTC day. Standard library only.
+
+    <root>/readings/<source>/<entity_id>/<sensor_id>/<YYYY-MM-DD>.jsonl
+
+IDEMPOTENT BY CONSTRUCTION
+    A reading's key is made from the data alone: (source, entity_id, sensor_id, observed_at). No run
+    id, no wall-clock time. Writing the same readings twice changes nothing, not even the file
+    bytes: rows are kept sorted by observed_at, serialized with sorted keys, and a file is only
+    rewritten when its content changes. That is what makes a crashed run safe to repeat: the
+    pipeline writes here FIRST and advances its checkpoint SECOND, so a crash between the two means
+    the window is fetched again and the duplicates are absorbed (at-least-once fetching, exactly-once
+    results).
+
+REVISIONS ARE NOT OVERWRITTEN
+    If a reading arrives again with the same key but a different value, the stored value is kept
+    and the disagreement is appended to <root>/conflicts.jsonl. Values are compared as numbers
+    where both parse as numbers, so "13.50" and 13.5 are the same reading (openSenseMap changed
+    from strings to numbers in December 2026); anything else is compared as text.
+
+ATOMIC WRITES
+    Each file is written to a temporary name in the same folder and then renamed over the old one
+    (os.replace). A reader sees the old file or the new one, never half of either.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Iterable
+
+__all__ = ["SinkResult", "record_key", "write_readings", "read_readings", "normalize_time"]
+
+_SAFE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+
+def normalize_time(value: str) -> str:
+    """RFC 3339 UTC with milliseconds and a Z, from either openSenseMap format. A time without a
+    zone is refused: the sink never guesses one."""
+    t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError(f"observed_at without a time zone: {value!r}")
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def record_key(source: str, entity_id: str, sensor_id: str, observed_at: str) -> str:
+    """Deterministic identity of one reading (observed_at already normalized)."""
+    return hashlib.sha256("\x1f".join((source, entity_id, sensor_id, observed_at)).encode()).hexdigest()
+
+
+def _same_value(a, b) -> bool:
+    try:
+        return Decimal(str(a)) == Decimal(str(b))
+    except (InvalidOperation, ValueError):
+        return str(a) == str(b)
+
+
+def _segment(name: str, what: str) -> str:
+    if not isinstance(name, str) or not _SAFE.match(name) or name in (".", ".."):
+        raise ValueError(f"{what} {name!r} cannot be used as a file name")
+    return name
+
+
+@dataclass
+class SinkResult:
+    added: int = 0
+    duplicates: int = 0
+    conflicts: int = 0
+    skipped: int = 0                   # rows without the fields a reading needs
+    files_written: list[str] = field(default_factory=list)
+    added_rows: list[dict] = field(default_factory=list)
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _dumps(row: dict) -> str:
+    return json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def _load(path: Path) -> dict[str, dict]:
+    if not path.is_file():
+        return {}
+    rows = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line:
+            r = json.loads(line)
+            rows[r["record_key"]] = r
+    return rows
+
+
+def write_readings(root: str | Path, readings: Iterable[dict]) -> SinkResult:
+    """Merge readings (dicts from pipeline.extract: source, entity_id, sensor_id, observed_at, value)
+    into the sink. Returns what changed. Safe to call again with the same readings."""
+    root = Path(root)
+    res = SinkResult()
+    by_file: dict[Path, list[dict]] = {}
+    for r in readings:
+        if not all(r.get(k) for k in ("source", "entity_id", "sensor_id", "observed_at")) or r.get("value") is None:
+            res.skipped += 1
+            continue
+        at = normalize_time(r["observed_at"])
+        path = (root / "readings" / _segment(r["source"], "source") / _segment(r["entity_id"], "entity_id")
+                / _segment(r["sensor_id"], "sensor_id") / f"{at[:10]}.jsonl")
+        row = {"source": r["source"], "entity_id": r["entity_id"], "sensor_id": r["sensor_id"],
+               "observed_at": at, "value": r["value"],
+               "record_key": record_key(r["source"], r["entity_id"], r["sensor_id"], at)}
+        by_file.setdefault(path, []).append(row)
+
+    conflicts = []
+    for path, rows in sorted(by_file.items()):
+        existing = _load(path)
+        changed = False
+        for row in rows:
+            old = existing.get(row["record_key"])
+            if old is None:
+                existing[row["record_key"]] = row
+                res.added += 1
+                res.added_rows.append(row)
+                changed = True
+            elif _same_value(old["value"], row["value"]):
+                res.duplicates += 1
+            else:
+                res.conflicts += 1
+                conflicts.append({"record_key": row["record_key"], "source": row["source"],
+                                  "entity_id": row["entity_id"], "sensor_id": row["sensor_id"],
+                                  "observed_at": row["observed_at"], "kept": old["value"],
+                                  "received": row["value"]})
+        if changed:
+            body = "".join(_dumps(r) for r in sorted(existing.values(),
+                                                     key=lambda r: (r["observed_at"], r["record_key"])))
+            _atomic_write(path, body.encode("utf-8"))
+            res.files_written.append(path.relative_to(root).as_posix())
+    if conflicts:
+        log = root / "conflicts.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8", newline="\n") as f:
+            for c in conflicts:
+                f.write(_dumps(c))
+    return res
+
+
+def read_readings(root: str | Path, source: str, entity_id: str, sensor_id: str) -> list[dict]:
+    """Every stored reading of one sensor, in time order."""
+    folder = (Path(root) / "readings" / _segment(source, "source") / _segment(entity_id, "entity_id")
+              / _segment(sensor_id, "sensor_id"))
+    out = []
+    for f in sorted(folder.glob("*.jsonl")):
+        out += [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l]
+    return out
