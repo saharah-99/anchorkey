@@ -39,6 +39,28 @@ THE FILE
                    take `observed_at` from the sensor unless observed_at_scope = "item" (one
                    timestamp for every value in the item, as Sensor.Community sends it).
     [identity.<field>]   one table per identity field, as above
+    [cadence]      mode, interval_seconds, dormant_after_seconds, dormant_interval_seconds,
+                   [dormant_probe]                                        (optional table)
+                   How often to ask the source. `mode` is "range_catchup" (ask each sensor for
+                   every reading since the last poll: nothing is lost, the interval only sets
+                   how late readings are seen) or "latest_state" (ask for the newest reading:
+                   polling slower than the sensor reports loses the readings in between).
+                   Once nothing new has arrived for dormant_after_seconds, poll every
+                   dormant_interval_seconds; new data returns the schedule to interval_seconds.
+                   `dormant_probe` = "per_sensor" (default) or "per_box".
+                   The back-off is driven only by the ABSENCE of new readings, never by their
+                   values: slowing down because values look flat delays spike detection by hours
+                   (Paper 3), so there is no key for it.
+    [noise_filter] mode = "deadband", and one [[noise_filter.bound]] per sensor kind:
+                   match, bound, source, [range_min], [range_max]           (optional table)
+                   A reading is kept only if it differs from the last kept reading of that
+                   sensor by more than `bound` (in the sensor's own unit). `match` maps identity
+                   field names to the keys (or lists of keys) it applies to, e.g.
+                   { sensor_model = "hdc1080", unit = ["°c", "c°"] }: the filter works on
+                   identity keys, so it can only be applied once identity is resolved. Every
+                   bound uses the same match fields, and no two bounds may match the same keys.
+                   Readings at or beyond range_min / range_max are flagged (a pinned sensor
+                   looks perfectly stable to a deadband), not dropped.
 
 PATHS are dotted keys into JSON objects (`hardware.slug`). There are no wildcards or indexes:
 the only lists that are walked are `items` and `sensors`, declared once.
@@ -54,14 +76,17 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from .labels import REGIMES
+from .labels import REGIMES, _check_key
 
-__all__ = ["SCHEMA_VERSION", "SCOPES", "CONFLICT_CHECKS", "Rules", "IdentityField", "RulesError",
-           "load_rules", "parse_rules"]
+__all__ = ["SCHEMA_VERSION", "SCOPES", "CONFLICT_CHECKS", "CADENCE_MODES", "DORMANT_PROBES",
+           "Rules", "IdentityField", "Cadence", "NoiseBound", "RulesError", "load_rules", "parse_rules"]
 
 SCHEMA_VERSION = 1
 SCOPES = ("item", "sensor")
 CONFLICT_CHECKS = ("none", "version_token")
+CADENCE_MODES = ("range_catchup", "latest_state")
+DORMANT_PROBES = ("per_sensor", "per_box")
+NOISE_MODES = ("deadband",)
 
 _PATH = re.compile(r"^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)*$")
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -69,7 +94,16 @@ _SOURCE_ID = re.compile(r"^[a-z0-9][a-z0-9_\-]*$")
 
 # table -> {key: (type, required)}
 _TOP = {"schema_version": (int, True), "source": (dict, True), "governance": (dict, True),
-        "records": (dict, True), "identity": (dict, True)}
+        "records": (dict, True), "identity": (dict, True), "cadence": (dict, False),
+        "noise_filter": (dict, False)}
+_NUM = (int, float)
+_CADENCE = {"mode": (str, True), "interval_seconds": (_NUM, True), "dormant_after_seconds": (_NUM, True),
+            "dormant_interval_seconds": (_NUM, True), "dormant_probe": (str, False)}
+_NOISE = {"mode": (str, True), "bound": (list, True)}
+_BOUND = {"match": (dict, True), "bound": (_NUM, True), "source": (str, True),
+          "range_min": (_NUM, False), "range_max": (_NUM, False)}
+_NO_VALUE_BACKOFF = ("the back-off is driven only by the absence of new readings, never by their "
+                     "values; value-driven back-off delays spike detection by hours")
 _SOURCE = {"id": (str, True), "base_url": (str, True), "name": (str, False)}
 _GOVERNANCE = {"data_license": (str, True), "redistributable": (bool, True),
                "drop_paths": (list, True), "note": (str, False)}
@@ -118,6 +152,27 @@ class IdentityField:
 
 
 @dataclass(frozen=True)
+class Cadence:
+    mode: str
+    interval_seconds: float
+    dormant_after_seconds: float
+    dormant_interval_seconds: float
+    dormant_probe: str = "per_sensor"
+
+
+@dataclass(frozen=True)
+class NoiseBound:
+    match: Mapping[str, frozenset]       # identity field -> keys it applies to
+    bound: float
+    source: str
+    range_min: float | None = None
+    range_max: float | None = None
+
+    def matches(self, keys: Mapping[str, str | None]) -> bool:
+        return all(keys.get(f) in allowed for f, allowed in self.match.items())
+
+
+@dataclass(frozen=True)
 class Rules:
     source_id: str
     base_url: str
@@ -128,6 +183,12 @@ class Rules:
     records: Mapping[str, str]
     identity: tuple[IdentityField, ...]
     sha256: str                          # of the rules file bytes; pin it in a run manifest
+    cadence: Cadence | None = None
+    noise_bounds: tuple[NoiseBound, ...] = ()
+
+    def noise_bound(self, keys: Mapping[str, str | None]) -> NoiseBound | None:
+        """The bound whose match covers these identity keys (at most one can), else None."""
+        return next((b for b in self.noise_bounds if b.matches(keys)), None)
 
     def field(self, name: str) -> IdentityField:
         for f in self.identity:
@@ -150,8 +211,9 @@ def _check_table(where: str, table: Any, spec: dict, problems: list[str], *, hin
             if required:
                 problems.append(f"{where}: missing {k!r}")
                 ok = False
-        elif not isinstance(table[k], t) or (t is int and isinstance(table[k], bool)):
-            problems.append(f"{where}: {k!r} must be {t.__name__}, got {type(table[k]).__name__}")
+        elif not isinstance(table[k], t) or (t in (int, _NUM) and isinstance(table[k], bool)):
+            tname = "number" if t is _NUM else t.__name__
+            problems.append(f"{where}: {k!r} must be {tname}, got {type(table[k]).__name__}")
             ok = False
     return ok
 
@@ -275,12 +337,87 @@ def parse_rules(text: str | bytes, *, name: str = "rules") -> Rules:
             if full == d or full.startswith(d + ".") or d.startswith(full + "."):
                 problems.append(f"[governance] drop_paths: {d!r} would remove {owner} ({full!r})")
 
+    cadence = _parse_cadence(doc.get("cadence"), problems)
+    noise = _parse_noise(doc.get("noise_filter"), {f.name: f for f in fields}, problems)
+
     if problems:
         raise RulesError(problems, name)
     return Rules(source_id=src["id"], base_url=src["base_url"], name=src.get("name"),
                  data_license=gov["data_license"], redistributable=gov["redistributable"],
                  drop_paths=drop, records=MappingProxyType(dict(rec)), identity=tuple(fields),
-                 sha256=hashlib.sha256(raw).hexdigest())
+                 sha256=hashlib.sha256(raw).hexdigest(), cadence=cadence, noise_bounds=noise)
+
+
+def _parse_cadence(t: Any, problems: list[str]) -> Cadence | None:
+    if t is None:
+        return None
+    if not _check_table("[cadence]", t, _CADENCE, problems, hint=_NO_VALUE_BACKOFF):
+        return None
+    ok = True
+    if t["mode"] not in CADENCE_MODES:
+        problems.append(f"[cadence]: mode must be one of {', '.join(CADENCE_MODES)}")
+        ok = False
+    probe = t.get("dormant_probe", "per_sensor")
+    if probe not in DORMANT_PROBES:
+        problems.append(f"[cadence]: dormant_probe must be one of {', '.join(DORMANT_PROBES)}")
+        ok = False
+    iv, after, dorm = t["interval_seconds"], t["dormant_after_seconds"], t["dormant_interval_seconds"]
+    if min(iv, after, dorm) <= 0:
+        problems.append("[cadence]: intervals must be positive")
+        ok = False
+    elif not (iv <= after and iv <= dorm):
+        problems.append("[cadence]: interval_seconds must not exceed dormant_after_seconds or "
+                        "dormant_interval_seconds (dormancy can only slow polling down)")
+        ok = False
+    return Cadence(t["mode"], float(iv), float(after), float(dorm), probe) if ok else None
+
+
+def _parse_noise(t: Any, fields: dict, problems: list[str]) -> tuple[NoiseBound, ...]:
+    if t is None:
+        return ()
+    if not _check_table("[noise_filter]", t, _NOISE, problems, hint=_NO_VALUE_BACKOFF):
+        return ()
+    if t["mode"] not in NOISE_MODES:
+        problems.append(f"[noise_filter]: mode must be one of {', '.join(NOISE_MODES)}")
+    out: list[NoiseBound] = []
+    field_sets = set()
+    for i, b in enumerate(t["bound"]):
+        where = f"[[noise_filter.bound]] #{i + 1}"
+        if not _check_table(where, b, _BOUND, problems):
+            continue
+        match = {}
+        for fname, keys in b["match"].items():
+            f = fields.get(fname)
+            if f is None:
+                problems.append(f"{where}: match field {fname!r} is not an [identity] field")
+                continue
+            keys = [keys] if isinstance(keys, str) else keys
+            if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
+                problems.append(f"{where}: match.{fname} must be a key or a non-empty list of keys")
+                continue
+            for k in keys:
+                if (bad := _check_key(k, f.regime, f"match.{fname}")):
+                    problems.append(f"{where}: {bad}")
+            match[fname] = frozenset(keys)
+        if not match:
+            problems.append(f"{where}: match names no identity field")
+            continue
+        if b["bound"] <= 0:
+            problems.append(f"{where}: bound must be positive")
+        lo, hi = b.get("range_min"), b.get("range_max")
+        if lo is not None and hi is not None and lo >= hi:
+            problems.append(f"{where}: range_min must be below range_max")
+        field_sets.add(frozenset(match))
+        out.append(NoiseBound(MappingProxyType(match), float(b["bound"]), b["source"],
+                              None if lo is None else float(lo), None if hi is None else float(hi)))
+    if len(field_sets) > 1:
+        problems.append("[noise_filter]: every bound must match on the same identity fields")
+    else:
+        for i in range(len(out)):
+            for j in range(i + 1, len(out)):
+                if all(out[i].match[f] & out[j].match[f] for f in out[i].match):
+                    problems.append(f"[noise_filter]: bounds #{i + 1} and #{j + 1} both match some keys")
+    return tuple(out)
 
 
 def load_rules(path: str | Path) -> Rules:

@@ -70,6 +70,15 @@ them under a placeholder).
   disagree, an authoritative UTC source breaks the tie; if no two agree, nothing time-based is
   computed.
 
+- Rules files take two optional tables. `[cadence]`: how often to ask a source (`range_catchup` or
+  `latest_state`, an interval, and a slower interval once nothing new has arrived for a while);
+  the back-off reacts only to whether new readings arrived, never to their values, and there is no
+  key that could make it. `[noise_filter]`: deadband bounds matched on identity keys, with optional
+  range limits whose readings are counted and flagged. `anchorkey.pipeline.cadence` (`next_interval`,
+  `replay`) and `anchorkey.pipeline.noise` (`deadband`, `bounds_for_sensors`) implement them. The
+  bundled openSenseMap rules poll hourly (every 6 hours once silent for an hour) and carry deadband
+  bounds from the HDC1080, AM2302 (DHT22), BME280 and SDS011 datasheets.
+
 ### Changed
 - Python 3.11 or newer is required (was 3.10).
 - Packaging metadata uses an SPDX licence expression (`Apache-2.0`) and ships `LICENSE` and `NOTICE`.

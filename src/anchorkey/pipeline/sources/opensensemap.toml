@@ -34,3 +34,70 @@ path = "sensorType"
 regime = "user_typed"
 scope = "sensor"
 path = "unit"
+
+# How often to ask (measured in Paper 3 on a frozen week of this source's data). Range-catchup
+# loses nothing at any interval; hourly means a reading is seen about 30 min after it was taken
+# (at most 1 h). A box silent for 1 h is then checked every 6 h until it reports again, with one
+# request per box (its detail lists every sensor's last reading) instead of one per sensor:
+# dormant sensors would otherwise be most of the requests. On wake-up, each sensor is caught up
+# from its last successful catch-up, so nothing taken during the silence is lost.
+[cadence]
+mode = "range_catchup"
+interval_seconds = 3600
+dormant_after_seconds = 3600
+dormant_interval_seconds = 21600
+dormant_probe = "per_box"
+
+# Deadband bounds from the manufacturers' datasheets: the repeatability where one is given,
+# otherwise the larger of the RMS noise and the output resolution. Matched on identity keys.
+[noise_filter]
+mode = "deadband"
+
+[[noise_filter.bound]]
+match = { sensor_model = "hdc1080", unit = "%" }
+bound = 0.1
+range_max = 100
+source = "TI HDC1080 datasheet SNAS672A: humidity repeatability 0.1 %RH (14-bit)"
+
+[[noise_filter.bound]]
+match = { sensor_model = "hdc1080", unit = ["°c", "c°", "oc"] }
+bound = 0.1
+source = "TI HDC1080 datasheet SNAS672A: temperature repeatability 0.1 °C (14-bit)"
+
+[[noise_filter.bound]]
+match = { sensor_model = "dht22", unit = "%" }
+bound = 1.0
+range_max = 99.9
+source = "ASAIR AM2302 technical manual V1.0: humidity repeatability 1 %RH; range 0-99.9 %RH"
+
+[[noise_filter.bound]]
+match = { sensor_model = "dht22", unit = ["°c", "c°", "oc"] }
+bound = 0.2
+source = "ASAIR AM2302 technical manual V1.0: temperature repeatability 0.2 °C"
+
+[[noise_filter.bound]]
+match = { sensor_model = "bme280", unit = "%" }
+bound = 0.02
+range_max = 100
+source = "Bosch BST-BME280-DS001-23: humidity RMS noise 0.02 %RH (resolution 0.008 %RH)"
+
+[[noise_filter.bound]]
+match = { sensor_model = "bme280", unit = ["°c", "c°", "oc"] }
+bound = 0.01
+source = "Bosch BST-BME280-DS001-23: temperature output resolution 0.01 °C (RMS noise 0.005 °C)"
+
+[[noise_filter.bound]]
+match = { sensor_model = "bme280", unit = "pa" }
+bound = 1.3
+source = "Bosch BST-BME280-DS001-23: pressure RMS noise 1.3 Pa at full bandwidth (resolution 0.18 Pa)"
+
+[[noise_filter.bound]]
+match = { sensor_model = "bme280", unit = "hpa" }
+bound = 0.013
+source = "Bosch BST-BME280-DS001-23: pressure RMS noise 1.3 Pa at full bandwidth, in hPa"
+
+[[noise_filter.bound]]
+match = { sensor_model = "sds011", unit = "μg/m3" }
+bound = 0.3
+range_max = 999.9
+source = "Nova Fitness SDS011 specification V1.3: resolution 0.3 µg/m³; range 0-999.9 µg/m³"
