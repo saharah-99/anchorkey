@@ -500,4 +500,5 @@ def test_a_check_date_in_the_future_does_not_suppress_the_checks(tmp_path):
     cp.save(tmp_path)
     reports = drive(src, tmp_path, 24 * 4, ["b1"], start=T0 + dt.timedelta(hours=1))
     assert taken in set(stored_times(tmp_path, "b1", "s1"))
-    assert any(r.marks_reset for r in reports)
+    reset = [m for r in reports for m in r.marks_reset]
+    assert {k for m in reset for k in m} == {"entity_id", "rechecked_through", "swept_on"}   # both dates

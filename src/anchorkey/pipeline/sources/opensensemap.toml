@@ -49,7 +49,9 @@ dormant_interval_seconds = 21600
 dormant_probe = "per_box"
 # Late data: every day, fetch the whole previous UTC day again for every sensor that reported on or
 # after it (catches anything uploaded up to about a day late, wherever it falls in that day); every
-# 7 days, fetch the previous 7 days again. Readings these find are logged as late arrivals.
+# 7 days, fetch from 14 days back again (from 7 days before the previous sweep if this one runs
+# late), so anything uploaded up to 7 days late is caught. Readings these find are logged as late
+# arrivals.
 recheck_previous_day = true
 sweep_days = 7
 
