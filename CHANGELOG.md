@@ -93,9 +93,10 @@ them under a placeholder).
   detail responses redacted first) and starts by checking the local clock against the source's, a
   second server and NTP. Active boxes are caught up from each sensor's checkpoint; dormant boxes get
   one probe per box; a failed request never counts as silence. Late data: `[cadence]`
-  `recheck_previous_day` fetches the previous day again daily and `sweep_days` the previous N days
-  every N days, for sensors that reported in that window; readings found that way are logged to
-  `late_arrivals.jsonl`. New optional `[requests]` rules table (URL templates, chunk size, pacing).
+  `recheck_previous_day` fetches the previous day again daily and `sweep_days` the previous 2N days
+  every N days, for sensors that reported in that window, so a reading up to N days late is caught
+  wherever the sweep falls; neither reaches before a box's first lookback. Readings found that way are
+  logged to `late_arrivals.jsonl`. New optional `[requests]` rules table (URL templates, chunk size, pacing).
   The run's schedule is `pipeline.cadence` itself, so it polls exactly when `replay` says.
 
 - See the data in SQL: `examples/duckdb_join.py` and `examples/sql/what_was_measured.sql` join what
@@ -115,6 +116,14 @@ them under a placeholder).
   for silent boxes now relies on the checkpoint, which makes it lossless; first sight marks days checked
   only if its catch-ups succeeded; `dormant_probe = "per_sensor"` is honoured (it was ignored); a
   buffered reading older than the checkpoint that appears in a detail response is logged as late.
+- `anchorkey run`, after a second review: the sweep looked back N days every N days, so a reading
+  taken just before a sweep and uploaded just after it (2 hours late was enough) was outside every
+  later window and lost; it now looks back 2N days (a guarantee of G days with a sweep every P days
+  needs a look-back of G + P), clamped to the box's first lookback. A pass that runs a little early
+  decides dormancy for the time it was scheduled, as `replay` does. `conflicts.jsonl` and
+  `late_arrivals.jsonl`: a half-written last line left by a crash is cut off before the next append
+  (it used to stop the sink on the next conflict), and a revision is logged once even when the
+  source changes its number format (`"14.00"`, then `14.0`).
 - HTTP transport: 429 responses are retried (Retry-After honoured up to a minute); when the second time
   server is unreachable, NTP stands in for it; the clock check is recorded before a refusal; the source's
   row cap (new optional `[requests]` `row_cap`) flags possibly truncated responses; the clock record

@@ -234,3 +234,27 @@ def test_a_momentarily_locked_file_is_retried(tmp_path, monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
     write_readings(tmp_path, [r()])
     assert calls["n"] == 3 and len(read_readings(tmp_path, "opensensemap", "b1", "s1")) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Fixes after the v0.3.0 fix review (D-061).
+# --------------------------------------------------------------------------- #
+def test_a_torn_last_log_line_does_not_stop_the_sink(tmp_path):
+    """A crash mid-append leaves half a line; the next conflict must still be written and the log
+    must stay one JSON object per line."""
+    write_readings(tmp_path, [r(value="13.5")])
+    write_readings(tmp_path, [r(value="14.0")])
+    log = tmp_path / "conflicts.jsonl"
+    with open(log, "a", encoding="utf-8", newline="\n") as f:
+        f.write('{"record_key": "ab')                  # the crash
+    assert write_readings(tmp_path, [r(value="15.0")]).conflicts == 1
+    rows = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+    assert [c["received"] for c in rows] == ["14.0", "15.0"]
+
+
+def test_a_revision_in_a_new_number_format_is_not_logged_again(tmp_path):
+    """openSenseMap moved from "14.00" to 14.0: the same revision, so one log line."""
+    write_readings(tmp_path, [r(value="13.50")])
+    write_readings(tmp_path, [r(value="14.00")])
+    write_readings(tmp_path, [r(value=14.0)])
+    assert len((tmp_path / "conflicts.jsonl").read_text(encoding="utf-8").splitlines()) == 1

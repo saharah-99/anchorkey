@@ -24,11 +24,15 @@ WHAT A PASS DOES FOR EACH BOX (rules: [cadence] range_catchup, dormant_probe = "
   late data    catch-up starts from each sensor's checkpoint, so it never sees a reading whose time
                is BEFORE the checkpoint but which reached the source later (a device uploading a
                buffer, a platform outage). recheck_previous_day fetches the whole previous UTC day
-               again once a day, and sweep_days = N fetches the previous N days again every N days,
-               for every sensor whose newest reading is on or after the window (one detail request
-               per box decides that; sensors silent through the window are skipped). Readings a
-               re-check adds are written to the sink and logged to late_arrivals.jsonl with when
-               they were found. Lateness is caught up to the sweep window; beyond it, not.
+               again once a day, and sweep_days = N fetches the previous 2N days again every N
+               days, for every sensor whose newest reading is on or after the window (one detail
+               request per box decides that; sensors silent through the window are skipped).
+               Readings a re-check adds are written to the sink and logged to late_arrivals.jsonl
+               with when they were found. A reading up to N days late is caught wherever the sweep
+               falls; later than that, not. Why 2N: a reading taken just before a sweep and
+               uploaded just after it is outside every later N-day window, so a sweep every P days
+               that must catch G days of lateness has to look back G + P days (D-061).
+               Neither re-check reaches before the box's scope_from day (the first lookback).
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ from ..rules import Rules
 from .adapter import extract, redact, resolve
 from .cadence import is_dormant, next_interval
 from .checkpoint import Checkpoint
-from .sink import normalize_time, write_identity, write_readings
+from .sink import append_log, normalize_time, write_identity, write_readings
 
 __all__ = ["PassReport", "run_pass"]
 
@@ -166,8 +170,9 @@ class _Pass:
         """Fetch past days again to catch readings uploaded after their window was fetched.
 
         recheck_previous_day: every day since the last successfully re-checked one, through
-        yesterday (at most the sweep window, 7 days if no sweep), so a host offline for days leaves
-        no hole. sweep_days = N: every N days, the previous N days. A day both would fetch is
+        yesterday (at most sweep_days days, 7 if no sweep), so a host offline for days leaves
+        no hole. sweep_days = N: every N days, the previous 2N days (module docstring: why 2N).
+        Days before the box's scope_from (set at first sight) are never fetched. A day both would fetch is
         fetched once. A day counts as checked only when its fetches succeeded; a failure leaves it
         for the next pass. Readings a re-check adds are logged to late_arrivals.jsonl.
 
@@ -195,8 +200,11 @@ class _Pass:
             swept = b.get("swept_on")
             if swept is None or (today - dt.date.fromisoformat(swept)).days >= self.c.sweep_days:
                 sweep_due = True
-                for k in range(self.c.sweep_days, 0, -1):
+                for k in range(2 * self.c.sweep_days, 0, -1):
                     days.setdefault(today - dt.timedelta(days=k), "sweep")
+        if b.get("scope_from"):                               # nothing before the first lookback
+            scope = dt.date.fromisoformat(b["scope_from"])
+            days = {d: k for d, k in days.items() if d >= scope}
         if not days:
             return
         d_first = dt.datetime.combine(min(days), dt.time(), UTC)
@@ -249,15 +257,15 @@ class _Pass:
         if not added:
             return
         self.report.late_arrivals += len(added)
-        log = self.root / "late_arrivals.jsonl"
-        with open(log, "a", encoding="utf-8", newline="\n") as f:
-            for r in added:
-                lateness = (self.now - _t(r["observed_at"])).total_seconds()
-                f.write(json.dumps({"record_key": r["record_key"], "source": r["source"],
-                                    "entity_id": r["entity_id"], "sensor_id": r["sensor_id"],
-                                    "observed_at": r["observed_at"], "found_at": _iso(self.now),
-                                    "found_by": kind, "found_after_seconds_at_most": round(lateness)},
-                                   sort_keys=True) + "\n")
+        lines = []
+        for r in added:
+            lateness = (self.now - _t(r["observed_at"])).total_seconds()
+            lines.append(json.dumps({"record_key": r["record_key"], "source": r["source"],
+                                     "entity_id": r["entity_id"], "sensor_id": r["sensor_id"],
+                                     "observed_at": r["observed_at"], "found_at": _iso(self.now),
+                                     "found_by": kind, "found_after_seconds_at_most": round(lateness)},
+                                    sort_keys=True) + "\n")
+        append_log(self.root / "late_arrivals.jsonl", lines)
 
     # -- one box -------------------------------------------------------------- #
     def box(self, box: str) -> None:
@@ -266,6 +274,8 @@ class _Pass:
             latest = self.detail(box)
             if latest is None:
                 return
+            start = self.now - dt.timedelta(seconds=self.q.initial_lookback_seconds)
+            self.cp.boxes[box]["scope_from"] = start.date().isoformat()
             self.cp.record_probe(box, self.now, got_new=True)
             ok = True
             for s in self.cp.boxes[box]["sensors"]:
@@ -286,6 +296,9 @@ class _Pass:
                 self.report.boxes_not_due += 1
             self.late_checks(box)
             return
+        # A pass up to DUE_TOLERANCE early acts for the scheduled time: deciding dormancy at the
+        # early clock time would keep a silent box active one interval longer than replay does.
+        at = max(self.now, _t(due)) if due is not None else self.now
         failed = False
         if b.get("dormant") and self.c.dormant_probe == "per_sensor":
             # Probe each sensor with its own catch-up request (the rules' per_sensor choice).
@@ -322,17 +335,18 @@ class _Pass:
             b["next_due"] = _iso(self.now + dt.timedelta(seconds=self.c.interval_seconds))
             self.cp.save(self.root)
         else:
-            self._schedule(box)
+            self._schedule(box, at)
         self.late_checks(box)
 
-    def _schedule(self, box: str) -> None:
+    def _schedule(self, box: str, at: dt.datetime | None = None) -> None:
         """Decide, AFTER acting on the box, whether it is dormant and when it is next due: the same
         rule as cadence.replay (pipeline.cadence), so the run and the paper's replay agree."""
+        at = at or self.now
         b = self.cp.boxes.setdefault(box, {})
-        last_new = self.cp.last_new_at(box) or self.now
-        now, last = self.now.timestamp(), last_new.timestamp()
+        last_new = min(self.cp.last_new_at(box) or at, at)
+        now, last = at.timestamp(), last_new.timestamp()
         b["dormant"] = is_dormant(self.c, now, last)
-        b["next_due"] = _iso(self.now + dt.timedelta(seconds=next_interval(self.c, now, last)))
+        b["next_due"] = _iso(at + dt.timedelta(seconds=next_interval(self.c, now, last)))
         self.cp.save(self.root)
 
 

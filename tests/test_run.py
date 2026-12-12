@@ -315,3 +315,76 @@ def test_a_buffered_reading_older_than_the_checkpoint_is_logged_as_late(tmp_path
     log = late_log(tmp_path)
     assert [r["observed_at"] for r in log] == [iso(buffered[0][0])]
     assert log[0]["found_by"] in {"detail", "recheck"}
+
+
+# --------------------------------------------------------------------------- #
+# Fixes after the v0.3.0 fix review (D-061): the sweep looks back 2N days every N days.
+# --------------------------------------------------------------------------- #
+D = lambda day, hour=0: dt.datetime(2026, 12, day, hour, tzinfo=UTC)
+
+
+def _drive_until(src, root, end, entities=("b1",)):
+    hours = int((end - T0).total_seconds() // 3600)
+    return drive(src, root, hours, list(entities))
+
+
+@pytest.mark.parametrize("taken, sent", [
+    (D(7, 23), D(8, 1)),             # 2 h late, sent just after the sweep of 12-08 00:30
+    (D(7, 10), D(8, 12)),            # 26 h late, same sweep day
+    (D(7, 10), D(14, 0)),            # 6.6 days late: still inside the 7-day guarantee
+])
+def test_a_reading_late_across_a_sweep_day_is_still_caught(tmp_path, taken, sent):
+    """The fix review's main finding: with an N-day look-back every N days, a reading taken just
+    before a sweep and sent just after it fell outside every later window."""
+    s = [x for x in series(T0 - dt.timedelta(days=1), D(18)) if x[0] != taken] + [(taken, 42.0, sent)]
+    src = FakeSource({"b1": {"s1": s}})
+    _drive_until(src, tmp_path, D(16, 2))
+    assert taken in set(stored_times(tmp_path, "b1", "s1"))
+    assert [r["found_by"] for r in late_log(tmp_path) if r["observed_at"] == iso(taken)] == ["sweep"]
+
+
+def test_a_reading_more_than_sweep_days_late_is_not_promised(tmp_path):
+    """The guarantee is N days, not more: 8 days late is past every window (documented limit)."""
+    taken, sent = D(7, 10), D(15, 12)
+    s = [x for x in series(T0 - dt.timedelta(days=1), D(25)) if x[0] != taken] + [(taken, 42.0, sent)]
+    src = FakeSource({"b1": {"s1": s}})
+    _drive_until(src, tmp_path, D(23, 2))
+    assert taken not in set(stored_times(tmp_path, "b1", "s1"))
+
+
+def test_a_box_that_wakes_and_then_sends_yesterday_loses_nothing(tmp_path):
+    """The review's second trace: a silent box wakes on a sweep day with live readings and sends
+    the previous day's buffer hours later, after that day was already re-checked."""
+    buffered = series(D(7), D(8), late={(D(7), D(8)): D(8, 12)})
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(days=1), D(5, 12)) + buffered
+                             + series(D(8, 6), D(18))}})
+    _drive_until(src, tmp_path, D(16, 2))
+    assert {t for t, _, _ in buffered} <= set(stored_times(tmp_path, "b1", "s1"))
+
+
+def test_rechecks_never_reach_before_the_first_lookback(tmp_path):
+    """A 2N-day sweep must not pull a new box's history from before it was first seen."""
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(days=20), D(18))}})
+    _drive_until(src, tmp_path, D(16, 2))
+    scope = (T0 - dt.timedelta(seconds=RULES.requests.initial_lookback_seconds)).date()
+    starts = [dt.datetime.fromisoformat(parse_qs(urlparse(p).query)["from-date"][0].replace("Z", "+00:00"))
+              for purpose, p in src.log if purpose == "data_window"]
+    assert starts and min(starts).date() == scope       # reaches the scope, never before it
+
+
+def test_a_slightly_early_pass_goes_dormant_when_replay_does(tmp_path):
+    """Passes may run up to DUE_TOLERANCE early; dormancy is decided for the scheduled time, so the
+    run still acts at replay's poll times (rounded to the hour it was scheduled for)."""
+    from anchorkey.pipeline.cadence import replay
+    data = series(T0 - dt.timedelta(hours=2), T0 + dt.timedelta(hours=3)) \
+        + series(T0 + dt.timedelta(hours=17), T0 + dt.timedelta(hours=40))
+    src = FakeSource({"b1": {"s1": data}})
+    acted = []
+    for h in range(40):
+        src.now = T0 + dt.timedelta(hours=h) - (dt.timedelta(seconds=30) if h and h % 2 == 0 else dt.timedelta(0))
+        rep = run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+        if h and (rep.boxes_active or rep.boxes_dormant_probed):
+            acted.append((T0 + dt.timedelta(hours=h)).timestamp())
+    polls = replay(RULES.cadence, [t.timestamp() for t, _, _ in data], T0.timestamp(),
+                   (T0 + dt.timedelta(hours=40)).timestamp())
+    assert acted == polls

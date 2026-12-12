@@ -97,6 +97,42 @@ def _atomic_write(path: Path, data: bytes) -> None:
     replace_file(tmp, path)
 
 
+def append_log(path: Path, lines: Iterable[str]) -> None:
+    """Append whole lines to an operational log (conflicts.jsonl, late_arrivals.jsonl).
+
+    Appends are not atomic: a crash can leave a half-written last line. It is cut off before the
+    next append, so the log stays one JSON object per line and the run never stops on a torn line
+    (D-061). What a cut line loses is that one log entry, never a reading: the reading is already
+    in the sink (sink first, log second). A cut conflict entry is logged again the next time that
+    reading is fetched; a cut late-arrival entry is not, since the reading is no longer new."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _repair_tail(path)
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        for line in lines:
+            f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _repair_tail(path: Path) -> None:
+    if not path.is_file():
+        return
+    data = path.read_bytes()
+    if data and not data.endswith(b"\n"):
+        with open(path, "r+b") as f:
+            f.truncate(data.rfind(b"\n") + 1)
+
+
+def _value_key(v) -> str:
+    """One spelling per value for de-duplicating logged conflicts: "14.00" and 14.0 are the same
+    value to _same_value, so they must be the same here."""
+    try:
+        d = Decimal(str(v))
+    except (InvalidOperation, ValueError):
+        return json.dumps(v, sort_keys=True)
+    return "NaN" if d.is_nan() else str(d.normalize())
+
+
 def _dumps(row: dict) -> str:
     return json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
 
@@ -157,19 +193,21 @@ def write_readings(root: str | Path, readings: Iterable[dict]) -> SinkResult:
     if conflicts:
         # Log each disagreement once: a re-check or a repeated window must not count it again.
         log = root / "conflicts.jsonl"
-        log.parent.mkdir(parents=True, exist_ok=True)
+        _repair_tail(log)
         seen = set()
         if log.is_file():
             for line in log.read_text(encoding="utf-8").splitlines():
                 if line:
                     c = json.loads(line)
-                    seen.add((c["record_key"], json.dumps(c["received"], sort_keys=True)))
-        with open(log, "a", encoding="utf-8", newline="\n") as f:
-            for c in conflicts:
-                k = (c["record_key"], json.dumps(c["received"], sort_keys=True))
-                if k not in seen:
-                    seen.add(k)
-                    f.write(_dumps(c))
+                    seen.add((c["record_key"], _value_key(c["received"])))
+        new = []
+        for c in conflicts:
+            k = (c["record_key"], _value_key(c["received"]))
+            if k not in seen:
+                seen.add(k)
+                new.append(_dumps(c))
+        if new:
+            append_log(log, new)
     return res
 
 
