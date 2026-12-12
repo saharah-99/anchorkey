@@ -62,13 +62,9 @@ def record_key(source: str, entity_id: str, sensor_id: str, observed_at: str) ->
 
 
 def _same_value(a, b) -> bool:
-    try:
-        x, y = Decimal(str(a)), Decimal(str(b))
-    except (InvalidOperation, ValueError):
-        return str(a) == str(b)
-    if x.is_nan() or y.is_nan():
-        return x.is_nan() and y.is_nan()                       # NaN is the same reading as NaN
-    return x == y
+    """Two values are the same reading when their _value_key is equal: one definition, used both
+    to compare a re-fetched reading with the stored one and to de-duplicate logged conflicts."""
+    return _value_key(a) == _value_key(b)
 
 
 def _segment(name: str, what: str) -> str:
@@ -102,9 +98,11 @@ def append_log(path: Path, lines: Iterable[str]) -> None:
 
     Appends are not atomic: a crash can leave a half-written last line. It is cut off before the
     next append, so the log stays one JSON object per line and the run never stops on a torn line
-    (D-061). What a cut line loses is that one log entry, never a reading: the reading is already
-    in the sink (sink first, log second). A cut conflict entry is logged again the next time that
-    reading is fetched; a cut late-arrival entry is not, since the reading is no longer new."""
+    (D-061). A crash loses log entries, never a reading: the readings are already in the sink
+    (sink first, log second). It can lose the rest of the batch being written, not only the line it
+    cut: every late arrival one re-check found, for example. A lost conflict entry is logged again
+    the next time that reading is fetched; a lost late-arrival entry is not, since the reading is no
+    longer new."""
     path.parent.mkdir(parents=True, exist_ok=True)
     _repair_tail(path)
     with open(path, "a", encoding="utf-8", newline="\n") as f:
@@ -124,13 +122,28 @@ def _repair_tail(path: Path) -> None:
 
 
 def _value_key(v) -> str:
-    """One spelling per value for de-duplicating logged conflicts: "14.00" and 14.0 are the same
-    value to _same_value, so they must be the same here."""
+    """The canonical spelling of a value, exact (no rounding to a context precision):
+      numbers  (anything Decimal parses from str(v)): "13.50", 13.5 and "1.35E+1" -> "n:135e-1";
+               -0 and 0 -> "n:0"; every NaN -> "n:nan"; "n:inf" / "n:-inf";
+      the rest: its text, str(v) ("t:...").
+    openSenseMap moved from strings to numbers in December 2026, so "13.50" and 13.5 must be one
+    reading; a non-number is compared as the text the source sent."""
     try:
         d = Decimal(str(v))
     except (InvalidOperation, ValueError):
-        return json.dumps(v, sort_keys=True)
-    return "NaN" if d.is_nan() else str(d.normalize())
+        return "t:" + str(v)
+    if d.is_nan():
+        return "n:nan"
+    if d.is_infinite():
+        return "n:-inf" if d < 0 else "n:inf"
+    if d.is_zero():
+        return "n:0"
+    sign, digits, exp = d.as_tuple()
+    digits = list(digits)
+    while digits[-1] == 0:                                     # 13.50 -> 135e-1, exactly
+        digits.pop()
+        exp += 1
+    return f"n:{'-' if sign else ''}{''.join(map(str, digits))}e{exp}"
 
 
 def _dumps(row: dict) -> str:

@@ -124,6 +124,13 @@ them under a placeholder).
   `late_arrivals.jsonl`: a half-written last line left by a crash is cut off before the next append
   (it used to stop the sink on the next conflict), and a revision is logged once even when the
   source changes its number format (`"14.00"`, then `14.0`).
+- `anchorkey run`, after a third review: the first-lookback limit was a date, so the first sweep
+  fetched the hours before it and logged on-time readings as late arrivals; it is now a timestamp.
+  A sweep that runs late (host off, fetches failing) now starts N days before the previous sweep, so
+  the N-day guarantee holds for the gap that actually passed. New data seen by a pass that runs a
+  little early counts at its scheduled time, and a failed early pass retries one interval after its
+  scheduled time. The sink compares values with one definition for both stored readings and logged
+  conflicts, exact past 28 digits, with `-0` equal to `0`.
 - HTTP transport: 429 responses are retried (Retry-After honoured up to a minute); when the second time
   server is unreachable, NTP stands in for it; the clock check is recorded before a refusal; the source's
   row cap (new optional `[requests]` `row_cap`) flags possibly truncated responses; the clock record

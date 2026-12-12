@@ -258,3 +258,21 @@ def test_a_revision_in_a_new_number_format_is_not_logged_again(tmp_path):
     write_readings(tmp_path, [r(value="14.00")])
     write_readings(tmp_path, [r(value=14.0)])
     assert len((tmp_path / "conflicts.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+# --------------------------------------------------------------------------- #
+# D-064: one definition of "the same value".
+# --------------------------------------------------------------------------- #
+def test_minus_zero_and_zero_are_one_revision(tmp_path):
+    write_readings(tmp_path, [r(value="1.0")])
+    write_readings(tmp_path, [r(value="-0.0")])
+    write_readings(tmp_path, [r(value=0.0)])
+    assert len((tmp_path / "conflicts.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_a_revision_past_28_digits_is_not_rounded_away(tmp_path):
+    """Decimal.normalize() rounds to 28 digits; the key must not, or a real revision is dropped."""
+    write_readings(tmp_path, [r(value="2")])
+    write_readings(tmp_path, [r(value="1")])                       # one revision
+    write_readings(tmp_path, [r(value="1." + "0" * 27 + "1")])     # another, 29 digits
+    assert len((tmp_path / "conflicts.jsonl").read_text(encoding="utf-8").splitlines()) == 2

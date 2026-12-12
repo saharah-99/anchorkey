@@ -362,14 +362,71 @@ def test_a_box_that_wakes_and_then_sends_yesterday_loses_nothing(tmp_path):
     assert {t for t, _, _ in buffered} <= set(stored_times(tmp_path, "b1", "s1"))
 
 
-def test_rechecks_never_reach_before_the_first_lookback(tmp_path):
-    """A 2N-day sweep must not pull a new box's history from before it was first seen."""
-    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(days=20), D(18))}})
-    _drive_until(src, tmp_path, D(16, 2))
-    scope = (T0 - dt.timedelta(seconds=RULES.requests.initial_lookback_seconds)).date()
+@pytest.mark.parametrize("first", [T0, dt.datetime(2026, 12, 1, 15, 0, tzinfo=UTC)])
+def test_rechecks_never_reach_before_the_first_lookback(tmp_path, first):
+    """A 2N-day sweep must not pull a new box's history from before it was first seen, to the
+    second: an on-time reading from before the first lookback is out of scope, not late (D-064;
+    a date-only scope logged 12 such readings as late for a 00:30 first sight, 360 for 15:00)."""
+    src = FakeSource({"b1": {"s1": series(first - dt.timedelta(days=20), D(18))}})
+    hours = int((D(16, 2) - first).total_seconds() // 3600)
+    drive(src, tmp_path, hours, ["b1"], start=first)
+    scope = first - dt.timedelta(seconds=RULES.requests.initial_lookback_seconds)
     starts = [dt.datetime.fromisoformat(parse_qs(urlparse(p).query)["from-date"][0].replace("Z", "+00:00"))
               for purpose, p in src.log if purpose == "data_window"]
-    assert starts and min(starts).date() == scope       # reaches the scope, never before it
+    assert starts and min(starts) == scope              # reaches the scope, never before it
+    assert late_log(tmp_path) == []                     # every reading was on time
+
+
+def test_a_late_sweep_looks_further_back(tmp_path):
+    """G + P with the ACTUAL gap: the host is off the day the sweep is due, the sweep runs a day
+    late, and a reading 6 d 21 h late (inside the 7-day guarantee) is still caught (D-064)."""
+    taken, sent = D(1, 23), D(8, 20)
+    s = [x for x in series(T0 - dt.timedelta(days=1), D(20)) if x[0] != taken] + [(taken, 42.0, sent)]
+    src = FakeSource({"b1": {"s1": s}})
+    for k in range(int((D(17, 2) - T0).total_seconds() // 3600)):
+        t = T0 + dt.timedelta(hours=k)
+        if D(15) <= t < D(16):
+            continue                                    # host off all of 12-15
+        src.now = t
+        run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+    assert taken in set(stored_times(tmp_path, "b1", "s1"))
+
+
+def _rules_with(**cadence):
+    from anchorkey.rules import parse_rules
+    text = (Path(__file__).resolve().parents[1] / "src" / "anchorkey" / "pipeline" / "sources"
+            / "opensensemap.toml").read_text(encoding="utf-8")
+    for k, v in cadence.items():
+        line = next(l for l in text.splitlines() if l.startswith(f"{k} ="))
+        text = text.replace(line, f"{k} = {v}")
+    return parse_rules(text)
+
+
+def test_an_early_pass_does_not_start_the_silence_clock_early(tmp_path):
+    """New data seen by an early pass counts at the pass's scheduled time, as in replay: with a
+    30-min interval and 30.5 min to dormancy, a pass 40 s early must not make the box dormant one
+    interval sooner (D-064)."""
+    from anchorkey.pipeline.cadence import is_dormant
+    from anchorkey.pipeline.checkpoint import Checkpoint
+    rules = _rules_with(interval_seconds=1800, dormant_after_seconds=1830)
+    src = FakeSource({"b1": {"s1": series(D(1) - dt.timedelta(hours=2), D(1, 0) + dt.timedelta(minutes=29))}})
+    for t in (D(1), D(1) + dt.timedelta(minutes=29, seconds=20), D(1, 1)):
+        src.now = t
+        run_pass(rules, ["b1"], tmp_path, src.fetch, lambda: src.now)
+    replay_says = is_dormant(rules.cadence, D(1, 1).timestamp(), (D(1) + dt.timedelta(minutes=30)).timestamp())
+    assert Checkpoint.load(tmp_path, "opensensemap").boxes["b1"]["dormant"] is replay_says is False
+
+
+def test_a_failed_early_pass_keeps_the_schedule(tmp_path):
+    """A pass 30 s early that fails retries one interval after its SCHEDULED time, not after the
+    early clock time, so failures do not walk the schedule earlier (D-064)."""
+    from anchorkey.pipeline.checkpoint import Checkpoint
+    src = FakeSource({"b1": {"s1": series(T0 - dt.timedelta(hours=2), T0 + dt.timedelta(hours=6))}})
+    run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)          # first sight at T0
+    src.fail = {"/boxes/b1/data/"}
+    src.now = T0 + dt.timedelta(hours=1) - dt.timedelta(seconds=30)
+    run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+    assert Checkpoint.load(tmp_path, "opensensemap").boxes["b1"]["next_due"] == iso(T0 + dt.timedelta(hours=2))
 
 
 def test_a_slightly_early_pass_goes_dormant_when_replay_does(tmp_path):

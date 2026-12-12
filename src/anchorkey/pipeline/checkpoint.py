@@ -135,6 +135,11 @@ class Checkpoint:
         if got_new:
             self._box_new(entity_id, at)
 
+    def note_new_at(self, entity_id: str, at: dt.datetime) -> None:
+        """Move the box's last_new_at forward to `at` (the scheduled time of the pass that saw new
+        data); never backward."""
+        self._box_new(entity_id, at)
+
     def _box_new(self, entity_id: str, at: dt.datetime) -> None:
         b = self.boxes.setdefault(entity_id, {})
         prev = _parse(b.get("last_new_at"))
