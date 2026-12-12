@@ -321,6 +321,7 @@ def test_a_buffered_reading_older_than_the_checkpoint_is_logged_as_late(tmp_path
 # Fixes after the v0.3.0 fix review (D-061): the sweep looks back 2N days every N days.
 # --------------------------------------------------------------------------- #
 D = lambda day, hour=0: dt.datetime(2026, 12, day, hour, tzinfo=UTC)
+MICRO = [0, 123456]           # the live clock carries microseconds; checkpoints keep milliseconds (D-067)
 
 
 def _drive_until(src, root, end, entities=("b1",)):
@@ -402,16 +403,18 @@ def _rules_with(**cadence):
     return parse_rules(text)
 
 
-def test_an_early_pass_does_not_start_the_silence_clock_early(tmp_path):
+@pytest.mark.parametrize("us", MICRO)
+def test_an_early_pass_does_not_start_the_silence_clock_early(tmp_path, us):
     """New data seen by an early pass counts at the pass's scheduled time, as in replay: with a
     30-min interval and 30.5 min to dormancy, a pass 40 s early must not make the box dormant one
-    interval sooner (D-064)."""
+    interval sooner (D-064), on a clock with microseconds too (D-067: whole-second test clocks hid
+    that the first fix never ran on a real one)."""
     from anchorkey.pipeline.cadence import is_dormant
     from anchorkey.pipeline.checkpoint import Checkpoint
     rules = _rules_with(interval_seconds=1800, dormant_after_seconds=1830)
     src = FakeSource({"b1": {"s1": series(D(1) - dt.timedelta(hours=2), D(1, 0) + dt.timedelta(minutes=29))}})
     for t in (D(1), D(1) + dt.timedelta(minutes=29, seconds=20), D(1, 1)):
-        src.now = t
+        src.now = t + dt.timedelta(microseconds=us)
         run_pass(rules, ["b1"], tmp_path, src.fetch, lambda: src.now)
     replay_says = is_dormant(rules.cadence, D(1, 1).timestamp(), (D(1) + dt.timedelta(minutes=30)).timestamp())
     assert Checkpoint.load(tmp_path, "opensensemap").boxes["b1"]["dormant"] is replay_says is False
@@ -429,7 +432,8 @@ def test_a_failed_early_pass_keeps_the_schedule(tmp_path):
     assert Checkpoint.load(tmp_path, "opensensemap").boxes["b1"]["next_due"] == iso(T0 + dt.timedelta(hours=2))
 
 
-def test_a_slightly_early_pass_goes_dormant_when_replay_does(tmp_path):
+@pytest.mark.parametrize("us", MICRO)
+def test_a_slightly_early_pass_goes_dormant_when_replay_does(tmp_path, us):
     """Passes may run up to DUE_TOLERANCE early; dormancy is decided for the scheduled time, so the
     run still acts at replay's poll times (rounded to the hour it was scheduled for)."""
     from anchorkey.pipeline.cadence import replay
@@ -438,10 +442,62 @@ def test_a_slightly_early_pass_goes_dormant_when_replay_does(tmp_path):
     src = FakeSource({"b1": {"s1": data}})
     acted = []
     for h in range(40):
-        src.now = T0 + dt.timedelta(hours=h) - (dt.timedelta(seconds=30) if h and h % 2 == 0 else dt.timedelta(0))
+        src.now = T0 + dt.timedelta(hours=h, microseconds=us) - (dt.timedelta(seconds=30) if h and h % 2 == 0 else dt.timedelta(0))
         rep = run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
         if h and (rep.boxes_active or rep.boxes_dormant_probed):
             acted.append((T0 + dt.timedelta(hours=h)).timestamp())
     polls = replay(RULES.cadence, [t.timestamp() for t, _, _ in data], T0.timestamp(),
                    (T0 + dt.timedelta(hours=40)).timestamp())
     assert acted == polls
+
+
+# --------------------------------------------------------------------------- #
+# D-067.
+# --------------------------------------------------------------------------- #
+def test_a_pass_repeated_at_one_instant_invents_no_new_data(tmp_path):
+    """With a 30 s interval the early-pass tolerance is capped at 15 s, and only a pass that SAW new
+    data moves the box's last-new time: repeating a pass changes nothing."""
+    from anchorkey.pipeline.checkpoint import Checkpoint
+    rules = _rules_with(interval_seconds=30, dormant_after_seconds=30)
+    src = FakeSource({"b1": {"s1": series(D(1) - dt.timedelta(hours=1), D(1) - dt.timedelta(minutes=1))}})
+    src.now = D(1)
+    states = []
+    for _ in range(3):
+        run_pass(rules, ["b1"], tmp_path, src.fetch, lambda: src.now)
+        b = Checkpoint.load(tmp_path, "opensensemap").boxes["b1"]
+        states.append((b.get("last_new_at"), b["next_due"]))
+    assert states[0] == states[1] == states[2]
+
+
+def test_days_just_caught_up_after_an_outage_are_not_fetched_twice(tmp_path):
+    """Back after 10 days off: catch-up fetches the 10 days, and the late checks of the same pass do
+    not fetch them again (they count as checked). A reading from inside the outage that is sent
+    after the return, still within 7 days, is caught by the next sweep."""
+    taken, sent = D(5, 23), D(11, 1)                     # 5 d 2 h late, sent after the return
+    s = [x for x in series(T0 - dt.timedelta(days=1), D(20)) if x[0] != taken] + [(taken, 42.0, sent)]
+    src = FakeSource({"b1": {"s1": s}})
+    run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)        # first sight 12-01 00:30
+    back = T0 + dt.timedelta(days=10)                                   # 12-11 00:30
+    n0 = len(src.log)
+    src.now = back
+    run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+    windows = [p for purpose, p in src.log[n0:] if purpose == "data_window"]
+    assert len(windows) <= 2                             # only the days the old checkpoint split
+    drive(src, tmp_path, 24 * 8, ["b1"], start=back + dt.timedelta(hours=1))
+    assert taken in set(stored_times(tmp_path, "b1", "s1"))
+
+
+def test_a_check_date_in_the_future_does_not_suppress_the_checks(tmp_path):
+    """A swept_on written by a wrong clock must not silence the sweep until that date."""
+    from anchorkey.pipeline.checkpoint import Checkpoint
+    taken, sent = D(2, 10), D(2, 20)                     # 10 h late: the daily re-check's job
+    s = [x for x in series(T0 - dt.timedelta(days=1), D(12)) if x[0] != taken] + [(taken, 42.0, sent)]
+    src = FakeSource({"b1": {"s1": s}})
+    run_pass(RULES, ["b1"], tmp_path, src.fetch, lambda: src.now)
+    cp = Checkpoint.load(tmp_path, "opensensemap")
+    cp.boxes["b1"]["swept_on"] = "2027-01-15"
+    cp.boxes["b1"]["rechecked_through"] = "2027-01-14"
+    cp.save(tmp_path)
+    reports = drive(src, tmp_path, 24 * 4, ["b1"], start=T0 + dt.timedelta(hours=1))
+    assert taken in set(stored_times(tmp_path, "b1", "s1"))
+    assert any(r.marks_reset for r in reports)

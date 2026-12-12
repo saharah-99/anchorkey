@@ -131,6 +131,13 @@ them under a placeholder).
   little early counts at its scheduled time, and a failed early pass retries one interval after its
   scheduled time. The sink compares values with one definition for both stored readings and logged
   conflicts, exact past 28 digits, with `-0` equal to `0`.
+- `anchorkey run`, after a fourth review: whether a pass saw new data is now a flag, not a comparison
+  of times. The comparison never held on a real clock (it carries microseconds; the checkpoint keeps
+  milliseconds), so the early-pass rule above did not apply outside the tests. The early-pass
+  tolerance is at most half the polling interval. Back from an outage, the days catch-up has just
+  fetched count as checked instead of being fetched a second time in the same pass. A re-check or
+  sweep date in the future (written by a wrong clock) is ignored, so the checks run, and the pass
+  report lists it (`marks_reset`).
 - HTTP transport: 429 responses are retried (Retry-After honoured up to a minute); when the second time
   server is unreachable, NTP stands in for it; the clock check is recorded before a refusal; the source's
   row cap (new optional `[requests]` `row_cap`) flags possibly truncated responses; the clock record

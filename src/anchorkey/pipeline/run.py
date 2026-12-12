@@ -56,7 +56,8 @@ __all__ = ["PassReport", "run_pass"]
 
 Fetch = Callable[[str, str], tuple[int, bytes]]
 UTC = dt.timezone.utc
-DUE_TOLERANCE = 60.0        # a pass up to a minute early still counts (passes are scheduled hourly)
+DUE_TOLERANCE = 60.0        # a pass up to a minute early still counts (passes are scheduled hourly);
+                            # never more than half the interval (D-067)
 
 
 @dataclass
@@ -74,6 +75,7 @@ class PassReport:
     rechecked_sensors: int = 0
     late_arrivals: int = 0
     failures: list = field(default_factory=list)
+    marks_reset: list = field(default_factory=list)    # check dates found in the future (D-067)
 
     def count(self, purpose: str) -> None:
         self.requests[purpose] = self.requests.get(purpose, 0) + 1
@@ -178,7 +180,7 @@ class _Pass:
         return got_any
 
     # -- late data: daily re-check and periodic sweep ---------------------------- #
-    def late_checks(self, box: str) -> None:
+    def late_checks(self, box: str, before: dict | None = None) -> None:
         """Fetch past days again to catch readings uploaded after their window was fetched.
 
         recheck_previous_day: every day since the last successfully re-checked one, through
@@ -188,6 +190,12 @@ class _Pass:
         (the start of its first lookback) is fetched. A day both would fetch is
         fetched once. A day counts as checked only when its fetches succeeded; a failure leaves it
         for the next pass. Readings a re-check adds are logged to late_arrivals.jsonl.
+
+        `before`: each sensor's checkpoint from BEFORE this pass's catch-up. A day that starts at or
+        after it and ends by the sensor's checkpoint now was fetched by that catch-up seconds ago:
+        it counts as checked without a second fetch (after an outage that is every day of it; D-067).
+        A check date in the future (a clock that was wrong when it was written) counts as missing,
+        so the check runs, and is listed in the pass report.
 
         No request is needed when every sensor's checkpoint is before the window: anything the box
         uploads for those days is then newer than the checkpoint, so catch-up fetches it when the box
@@ -200,6 +208,10 @@ class _Pass:
         yesterday = today - dt.timedelta(days=1)
         horizon = self.c.sweep_days or 7
         days: dict[dt.date, str] = {}
+        for mark, limit in (("rechecked_through", yesterday), ("swept_on", today)):
+            if b.get(mark) and dt.date.fromisoformat(b[mark]) > limit:
+                self.report.marks_reset.append({"entity_id": box, mark: b[mark]})
+                del b[mark]
         if self.c.recheck_previous_day:
             last = b.get("rechecked_through")
             start = max(dt.date.fromisoformat(last) + dt.timedelta(days=1) if last else yesterday,
@@ -237,8 +249,13 @@ class _Pass:
         if latest is None:
             return                                             # retried next pass, nothing marked
         failed: set[dt.date] = set()
+        before = before or {}
         for sensor, newest in sorted(latest.items()):
-            todo = [d for d in sorted(days) if newest is not None and newest >= start_of(d)]
+            pre, cur = before.get(sensor), self.cp.caught_up_to(box, sensor)
+            just_fetched = lambda d: pre is not None and cur is not None and start_of(d) >= pre and \
+                dt.datetime.combine(d, dt.time(), UTC) + dt.timedelta(days=1) <= cur
+            todo = [d for d in sorted(days) if newest is not None and newest >= start_of(d)
+                    and not just_fetched(d)]
             if todo:
                 self.report.rechecked_sensors += 1
             for d in todo:
@@ -309,7 +326,8 @@ class _Pass:
             return
 
         due = b.get("next_due")
-        if due is not None and self.now < _t(due) - dt.timedelta(seconds=DUE_TOLERANCE):
+        tolerance = min(DUE_TOLERANCE, self.c.interval_seconds / 2)
+        if due is not None and self.now < _t(due) - dt.timedelta(seconds=tolerance):
             if b.get("dormant"):
                 self.report.boxes_dormant_skipped += 1
             else:
@@ -319,7 +337,8 @@ class _Pass:
         # A pass up to DUE_TOLERANCE early acts for the scheduled time: deciding dormancy at the
         # early clock time would keep a silent box active one interval longer than replay does.
         at = max(self.now, _t(due)) if due is not None else self.now
-        failed = False
+        before = {s: self.cp.caught_up_to(box, s) for s in b["sensors"]}
+        failed = got_new = False
         if b.get("dormant") and self.c.dormant_probe == "per_sensor":
             # Probe each sensor with its own catch-up request (the rules' per_sensor choice).
             self.report.boxes_dormant_probed += 1
@@ -333,6 +352,7 @@ class _Pass:
                 self.cp.save(self.root)
             if woke:
                 self.report.boxes_woken += 1
+            got_new = woke
         elif b.get("dormant"):
             self.report.boxes_dormant_probed += 1
             latest = self.detail(box, "detail")
@@ -342,6 +362,7 @@ class _Pass:
                            for s, t in latest.items())
                 self.cp.record_probe(box, self.now, got_new=woke)
                 self.cp.save(self.root)
+                got_new = woke
                 if woke:
                     self.report.boxes_woken += 1
                     for s in self.cp.boxes[box]["sensors"]:
@@ -349,25 +370,29 @@ class _Pass:
         else:
             self.report.boxes_active += 1
             for s in b["sensors"]:
-                failed |= self.catch_up(box, s) is None
+                got = self.catch_up(box, s)
+                failed |= got is None
+                got_new |= bool(got)
         if failed:
             # A failed request says nothing about the sensor: keep the box's state, retry next interval.
             b["next_due"] = _iso(at + dt.timedelta(seconds=self.c.interval_seconds))
             self.cp.save(self.root)
         else:
-            self._schedule(box, at)
-        self.late_checks(box)
+            self._schedule(box, at, got_new=got_new)
+        self.late_checks(box, before)
 
-    def _schedule(self, box: str, at: dt.datetime | None = None) -> None:
+    def _schedule(self, box: str, at: dt.datetime | None = None, got_new: bool = False) -> None:
         """Decide, AFTER acting on the box, whether it is dormant and when it is next due: the same
         rule as cadence.replay (pipeline.cadence), so the run and the paper's replay agree."""
         at = at or self.now
         b = self.cp.boxes.setdefault(box, {})
         last_new = self.cp.last_new_at(box)
-        if last_new is not None and self.now <= last_new < at:
-            # New data seen by this (early) pass counts at the pass's scheduled time, as in replay;
-            # otherwise an early pass would start the silence clock up to DUE_TOLERANCE too soon.
-            # Sensor checkpoints stay at the clock time, so nothing in (now, at] is skipped.
+        if got_new and at > self.now:
+            # New data seen by THIS (early) pass counts at the pass's scheduled time, as in replay;
+            # otherwise an early pass would start the silence clock up to the tolerance too soon.
+            # A flag, not a time comparison: checkpoint times are stored to the millisecond and the
+            # clock carries microseconds (D-067). Sensor checkpoints stay at the clock time, so
+            # nothing in (now, at] is skipped.
             self.cp.note_new_at(box, at)
             last_new = at
         last_new = min(last_new or at, at)
