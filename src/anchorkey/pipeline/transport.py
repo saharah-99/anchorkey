@@ -99,6 +99,7 @@ class HttpTransport:
                                   "python": platform.python_version(), **(tool or {})})
         self.clock: dict | None = None
         self._offset = 0.0
+        self._last: dict | None = None
 
     # -- the clock ------------------------------------------------------------ #
     def _establish_clock(self) -> None:
@@ -130,6 +131,7 @@ class HttpTransport:
                       "utc_source": f"ntp://{NTP_SERVER[0]}", "utc_offset": r(utc),
                       "convention": "server minus local, seconds"}
         self.rec.extra["clock_check"] = self.clock             # recorded before any refusal
+        self.rec.checkpoint()          # on disk now: a pass that crashes keeps its clock verdict
         if offset is None:
             raise ClockUnresolved(f"clock_unresolved: {self.clock}")
         self._offset = offset
@@ -174,8 +176,18 @@ class HttpTransport:
         stored, applied = last.body, []
         if purpose == "detail" and last.status == 200:
             stored, applied = redact(last.body, self.rules)
-        self.rec.record(url, purpose, attempts, stored_body=stored, redaction=applied)
+        self._last = self.rec.record(url, purpose, attempts, stored_body=stored, redaction=applied)
         return last.status, stored
+
+    @property
+    def run_id(self) -> str:
+        return self.rec.run_id
+
+    def last_capture(self) -> dict | None:
+        """The capture line the last fetch() recorded (seq, stored_sha256, headers, ...), or None
+        before the first. fetch() keeps returning (status, body), so test doubles stay simple;
+        `anchorkey run` reads each response's lineage from here."""
+        return self._last
 
     def close(self) -> Path:
         return self.rec.checkpoint()

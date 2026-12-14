@@ -47,10 +47,11 @@ from typing import Callable
 from urllib.parse import quote
 
 from ..rules import Rules
-from .adapter import extract, redact, resolve
+from .adapter import extract, redact
 from .cadence import is_dormant, next_interval
 from .checkpoint import Checkpoint
-from .sink import append_log, normalize_time, write_identity, write_readings
+from .sink import SinkResult, append_log, normalize_time, write_identity, write_readings
+from . import store
 
 __all__ = ["PassReport", "run_pass"]
 
@@ -76,6 +77,10 @@ class PassReport:
     late_arrivals: int = 0
     failures: list = field(default_factory=list)
     marks_reset: list = field(default_factory=list)    # check dates found in the future (D-067)
+    skipped: dict = field(default_factory=dict)        # fetched rows not stored, by reason (D-105)
+    change_lines: int = 0                              # change-index lines this pass appended
+    identity_lines: int = 0                            # identity-timeline lines this pass appended
+    repaired: str | None = None                        # a crashed run this pass repaired first
 
     def count(self, purpose: str) -> None:
         self.requests[purpose] = self.requests.get(purpose, 0) + 1
@@ -100,7 +105,8 @@ def _t(s: str) -> dt.datetime:
 
 
 class _Pass:
-    def __init__(self, rules: Rules, root: Path, fetch: Fetch, now: dt.datetime):
+    def __init__(self, rules: Rules, root: Path, fetch: Fetch, now: dt.datetime, *,
+                 capture: Callable[[], dict | None] | None = None, run_id: str | None = None):
         if rules.cadence is None or rules.requests is None:
             raise ValueError("the rules need [cadence] and [requests] tables to run")
         if rules.cadence.mode != "range_catchup":
@@ -109,22 +115,35 @@ class _Pass:
         self.c, self.q = rules.cadence, rules.requests
         self.cp = Checkpoint.load(root, rules.source_id, rules.sha256)
         self.report = PassReport(at=_iso(now))
+        self.capture, self.run_id = capture, run_id
+        self.lin: dict | None = None                       # lineage of the last response
+        self.changes: dict[tuple, int] = {}                # partition -> rows added this pass
+        self.last = store.last_identities(root)            # channel -> last logged identity
 
     # -- requests ----------------------------------------------------------- #
     def _get(self, path: str, purpose: str) -> bytes | None:
         self.report.count(purpose)
         status, body = self.fetch(path, purpose)
+        line = self.capture() if self.capture else None
+        self.lin = store.lineage(self.run_id, line) if line is not None else None
         if status != 200:
             self.report.failures.append({"path": path, "status": status})
             return None
         return body
 
-    def _sink(self, readings: list[dict]) -> int:
-        res = write_readings(self.root, readings)
+    def _sink(self, readings: list[dict]) -> SinkResult:
+        """The one way readings reach bronze: with the lineage of the response they came in, and
+        counted into this pass's change index (partitions that gained rows)."""
+        res = write_readings(self.root, readings, capture=self.lin)
         self.report.added += res.added
         self.report.duplicates += res.duplicates
         self.report.conflicts += res.conflicts
-        return res.added
+        for reason, n in res.skipped_by.items():
+            self.report.skipped[reason] = self.report.skipped.get(reason, 0) + n
+        for r in res.added_rows:
+            k = (r["source"], r["entity_id"], r["sensor_id"], r["observed_at"][:10])
+            self.changes[k] = self.changes.get(k, 0) + 1
+        return res
 
     def detail(self, box: str, purpose: str = "detail") -> dict[str, dt.datetime | None] | None:
         """One detail request: store each sensor's newest reading; return {sensor_id: its time}."""
@@ -133,15 +152,26 @@ class _Pass:
             return None
         stored, _ = redact(body, self.rules)
         out = extract(stored, self.rules)
-        added = self._sink_rows([r for r in out.readings if r["observed_at"] and r["value"] is not None])
+        # A channel with no newest reading has nothing to store; one with a time but a null value
+        # is counted as skipped by the sink.
+        added = self._sink([r for r in out.readings if r["observed_at"]]).added_rows
         # A newest reading that is OLDER than the sensor's checkpoint reached the source after its
         # window was caught up: a late arrival, logged like the ones a re-check finds.
         self._late([r for r in added if (c := self.cp.caught_up_to(box, r["sensor_id"])) is not None
                     and _t(r["observed_at"]) < c], "detail")
         write_identity(self.root, out.observations)          # what each sensor is, for SQL joins
+        # Identity changes and this capture's confirmations are saved NOW, before any range fetch,
+        # so a crash later in the pass cannot lose them (D-095).
+        found = store.identities(out.observations)
+        lines = store.identity_lines(found, self.last, self.cp, self.lin)
+        if lines:
+            append_log(self.root / store.TIMELINE, [store._dumps(l) for l in lines])
+            self.report.identity_lines += len(lines)
+        store.confirm(self.cp, found, self.lin)
         latest = {r["sensor_id"]: (_t(r["observed_at"]) if r["observed_at"] else None) for r in out.readings}
         b = self.cp.boxes.setdefault(box, {})
         b["sensors"] = sorted(set(b.get("sensors", [])) | set(latest))
+        self.cp.save(self.root)
         return latest
 
     def range_rows(self, box: str, sensor: str, frm: dt.datetime, to: dt.datetime, purpose: str) -> list[dict] | None:
@@ -150,15 +180,7 @@ class _Pass:
         body = self._get(path, purpose)
         if body is None:
             return None
-        rows = json.loads(body)
-        out = []
-        for r in rows if isinstance(rows, list) else []:
-            at = next((r[f] for f in self.q.range_observed_at if isinstance(r, dict) and r.get(f)), None)
-            v = resolve(r, self.q.range_value) if isinstance(r, dict) else None
-            if at and v is not None:
-                out.append({"source": self.rules.source_id, "entity_id": box, "sensor_id": sensor,
-                            "observed_at": at, "value": v})
-        return out
+        return store.range_readings(self.rules, box, sensor, body)
 
     # -- catch-up ------------------------------------------------------------ #
     def catch_up(self, box: str, sensor: str) -> bool | None:
@@ -171,7 +193,8 @@ class _Pass:
             rows = self.range_rows(box, sensor, frm, to, "data_chunk")
             if rows is None:
                 return None                                    # checkpoint stays at the last success
-            new = [r for r in rows if _t(r["observed_at"]) > frm]
+            new = [r for r in rows if r["observed_at"] and r["value"] is not None
+                   and _t(r["observed_at"]) > frm]
             self._sink(rows)                                   # sink first ...
             self.cp.advance_sensor(box, sensor, to, got_new=bool(new))
             self.cp.save(self.root)                            # ... checkpoint second
@@ -265,7 +288,7 @@ class _Pass:
                 if rows is None:
                     failed.add(d)
                 else:
-                    self._late(self._sink_rows(rows), days[d])
+                    self._late(self._sink(rows).added_rows, days[d])
         self._mark(b, days, failed=failed, sweep_due=sweep_due)
         self.cp.save(self.root)
 
@@ -280,13 +303,6 @@ class _Pass:
                 b["rechecked_through"] = d.isoformat()
         if sweep_due and not failed:
             b["swept_on"] = self.now.date().isoformat()
-
-    def _sink_rows(self, rows: list[dict]) -> list[dict]:
-        res = write_readings(self.root, rows)
-        self.report.added += res.added
-        self.report.duplicates += res.duplicates
-        self.report.conflicts += res.conflicts
-        return res.added_rows
 
     def _late(self, added: list[dict], kind: str) -> None:
         """Log readings a re-check found: they were not there when their window was caught up.
@@ -403,13 +419,41 @@ class _Pass:
 
 
 def run_pass(rules: Rules, entities: list[str], root: str | Path, fetch: Fetch,
-             now: Callable[[], dt.datetime]) -> PassReport:
-    """One pass over `entities` (box ids). Returns what was requested and stored."""
+             now: Callable[[], dt.datetime], *, capture: Callable[[], dict | None] | None = None,
+             run_id: str | None = None, lock_timeout: float = 600.0) -> PassReport:
+    """One pass over `entities` (box ids). Returns what was requested and stored.
+
+    `capture()` returns the capture line of the response fetch() just returned (the transport's
+    last_capture), and `run_id` is the run those captures belong to; with them, every stored
+    reading carries its lineage and the logs name their captures (pipeline.store).
+
+    The pass holds the store lock throughout and writes the `pulling` marker before its first
+    bronze write; it removes the marker after its change-index lines and checkpoint are saved.
+    A marker left by a crashed pass is repaired first."""
+    if capture is not None and not run_id:
+        raise ValueError("a capture provider needs the run_id its captures belong to")
     t = now()
     if t.tzinfo is None:
         raise ValueError("now() must return timezone-aware server time")
-    p = _Pass(rules, Path(root), fetch, t)
-    for box in entities:
-        p.box(box)
-    p.cp.save(p.root)
+    root = Path(root)
+    with store.StoreLock(root, timeout=lock_timeout):
+        leftover = store.read_marker(root)
+        repaired = None
+        if leftover is not None:
+            if not leftover.get("run") or not (root / "captures" / leftover["run"]).is_dir():
+                raise RuntimeError(f"a crashed pass left {root / 'state' / 'pulling'} ({leftover}) and its "
+                                   "captures are not here; run `anchorkey repair --rebuild`")
+            store.repair_run(rules, root, leftover["run"])
+            repaired = leftover["run"]
+        store.write_marker(root, {"run": run_id})
+        p = _Pass(rules, root, fetch, t, capture=capture, run_id=run_id)
+        p.report.repaired = repaired
+        for box in entities:
+            p.box(box)
+        lines = store.change_lines(run_id, p.changes)
+        if lines:
+            append_log(root / store.CHANGES, [store._dumps(l) for l in lines])
+        p.report.change_lines = len(lines)
+        p.cp.save(root)
+        store.remove_marker(root)
     return p.report

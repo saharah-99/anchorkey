@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as dt
 import email.utils
+import hashlib
 import json
 import threading
 import time
@@ -195,3 +196,36 @@ def test_anchorkey_run_end_to_end(server, tmp_path):
     assert m["clock_check"]["verdict"] == "local_ok"
     assert not any(b"secret-account" in p.read_bytes() for p in out.rglob("*.json*")
                    if p.name != "captures.jsonl")
+
+
+def test_the_clock_verdict_is_on_disk_before_the_first_request(server, tmp_path):
+    t = HttpTransport(local_rules(server), tmp_path)
+    t.now()                                      # a pass would crash any time after this
+    run = next(tmp_path.iterdir())
+    m = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert m["clock_check"]["verdict"] == "local_ok" and m["request_count"] == 0
+
+
+def test_anchorkey_run_stores_lineage_and_the_logs(server, tmp_path):
+    rules_file = tmp_path / "rules.toml"
+    rules_file.write_text(SOURCE_TOML.replace('base_url = "https://api.opensensemap.org"',
+                                              f'base_url = "{server}"'), encoding="utf-8")
+    boxes = tmp_path / "boxes.txt"
+    boxes.write_text("b1\n", encoding="utf-8")
+    out = tmp_path / "out"
+    assert main(["run", "--rules", str(rules_file), "--entities", str(boxes), "--out", str(out)]) == 0
+    [run] = list((out / "captures").iterdir())
+    caps = {c["seq"]: c for c in (json.loads(l) for l in (run / "captures.jsonl").read_text("utf-8").splitlines())}
+    rows = read_readings(out, "opensensemap", "b1", "s1")
+    assert rows and all(r["capture_run"] == run.name for r in rows)
+    for r in rows[:5]:
+        c = caps[r["capture_seq"]]
+        assert r["capture_sha256"] == c["stored_sha256"]
+        assert hashlib.sha256((run / c["stored_path"]).read_bytes()).hexdigest() == r["capture_sha256"]
+    changes = [json.loads(l) for l in (out / "changes.jsonl").read_text("utf-8").splitlines()]
+    assert sum(c["rows_added"] for c in changes) == sum(
+        len(read_readings(out, "opensensemap", "b1", s)) for s in ("s1",))
+    assert (out / "identity_timeline.jsonl").is_file() and not (out / "state" / "pulling").exists()
+    assert main(["repair", "--rules", str(rules_file), "--out", str(out), "--run", run.name]) == 0
+    assert main(["repair", "--rules", str(rules_file), "--out", str(out), "--rebuild"]) == 0
+    assert (out / "changes.jsonl.replaced-1").read_bytes() == (out / "changes.jsonl").read_bytes()

@@ -79,6 +79,7 @@ class SinkResult:
     duplicates: int = 0
     conflicts: int = 0
     skipped: int = 0                   # rows without the fields a reading needs
+    skipped_by: dict = field(default_factory=dict)   # reason ("null_value", "missing_field") -> count
     files_written: list[str] = field(default_factory=list)
     added_rows: list[dict] = field(default_factory=list)
 
@@ -209,8 +210,11 @@ def write_readings(root: str | Path, readings: Iterable[dict], *, capture: dict 
     res = SinkResult()
     by_file: dict[Path, list[dict]] = {}
     for r in readings:
-        if not all(r.get(k) for k in ("source", "entity_id", "sensor_id", "observed_at")) or r.get("value") is None:
+        reason = ("missing_field" if not all(r.get(k) for k in ("source", "entity_id", "sensor_id", "observed_at"))
+                  else "null_value" if r.get("value") is None else None)
+        if reason:
             res.skipped += 1
+            res.skipped_by[reason] = res.skipped_by.get(reason, 0) + 1
             continue
         at = normalize_time(r["observed_at"])
         path = (root / "readings" / _segment(r["source"], "source") / _segment(r["entity_id"], "entity_id")
@@ -238,7 +242,9 @@ def write_readings(root: str | Path, readings: Iterable[dict], *, capture: dict 
                 conflicts.append({"record_key": row["record_key"], "source": row["source"],
                                   "entity_id": row["entity_id"], "sensor_id": row["sensor_id"],
                                   "observed_at": row["observed_at"], "kept": old["value"],
-                                  "received": row["value"]})
+                                  "received": row["value"],
+                                  # the capture that disagreed (the kept value's is in the row)
+                                  **{k: lineage[k] for k in _CAPTURE_FIELDS[:3] if k in lineage}})
         if changed:
             body = "".join(_dumps(r) for r in sorted(existing.values(),
                                                      key=lambda r: (r["observed_at"], r["record_key"])))

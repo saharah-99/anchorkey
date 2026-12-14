@@ -7,6 +7,7 @@ cli.py — the `anchorkey` command. Standard library only (argparse).
     anchorkey labels warnings LEDGER [--as-of TS]
     anchorkey labels add LEDGER --source S --action A [--regime R --key K ...] --evidence E
     anchorkey run --source opensensemap --entities BOXES.txt --out DIR [--passes N]
+    anchorkey repair --source opensensemap --out DIR (--run RUN_ID | --rebuild)
 
 `validate` exits 0 when every ledger is valid and 1 otherwise, so it can gate a CI job or a
 pre-commit hook. `warnings` lists allowed divergences worth a look and always exits 0 for a valid
@@ -91,7 +92,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         t = HttpTransport(rules, out / "captures")
         start = time.monotonic()                     # immune to clock changes while sleeping
         try:
-            report = run_pass(rules, entities, out, t.fetch, t.now)
+            report = run_pass(rules, entities, out, t.fetch, t.now, capture=t.last_capture,
+                              run_id=t.run_id)
         except ClockUnresolved as exc:
             t.close()
             print(f"REFUSED: {exc}", file=sys.stderr)
@@ -100,6 +102,25 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(json.dumps({"pass": n + 1, "capture_run": run_dir.name, **report.__dict__}, sort_keys=True))
         if n + 1 < args.passes:
             time.sleep(max(0.0, rules.cadence.interval_seconds - (time.monotonic() - start)))
+    return 0
+
+
+def _cmd_repair(args: argparse.Namespace) -> int:
+    """Append what a crashed pass should have logged (--run), or regenerate both logs from bronze
+    and the captures (--rebuild, keeping the replaced files). Holds the store lock."""
+    from .pipeline import load_source
+    from .pipeline import store
+    from .rules import load_rules
+
+    rules = load_rules(args.rules) if args.rules else load_source(args.source)
+    out = Path(args.out)
+    try:
+        with store.StoreLock(out, timeout=args.wait):
+            result = store.rebuild(rules, out) if args.rebuild else store.repair_run(rules, out, args.run)
+    except (store.StoreBusy, FileNotFoundError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
     return 0
 
 
@@ -151,6 +172,18 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--out", required=True, help="folder for readings, state and captures")
     r.add_argument("--passes", type=int, default=1, help="passes to run, one per interval (default 1)")
     r.set_defaults(func=_cmd_run)
+
+    rp = sub.add_parser("repair", help="repair the logs beside a local store after a crash")
+    src = rp.add_mutually_exclusive_group(required=True)
+    src.add_argument("--source", help="a bundled rules file, e.g. opensensemap")
+    src.add_argument("--rules", help="path to a rules file")
+    rp.add_argument("--out", required=True, help="the store folder (as given to run)")
+    what = rp.add_mutually_exclusive_group(required=True)
+    what.add_argument("--run", help="the crashed run id (named in state/pulling)")
+    what.add_argument("--rebuild", action="store_true",
+                      help="regenerate both logs from bronze and every capture (old files kept)")
+    rp.add_argument("--wait", type=float, default=600.0, help="seconds to wait for the store lock")
+    rp.set_defaults(func=_cmd_repair)
     return parser
 
 

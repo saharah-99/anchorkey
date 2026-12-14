@@ -100,6 +100,21 @@ them under a placeholder).
   Identity rows keep the channel title as `label` (control and format characters cleaned out, a
   blank title is none) and as sent (`label_raw`); the openSenseMap rules read it with a new
   optional `label` path on `user_typed` fields.
+- `anchorkey.pipeline.store`: the logs beside the local store, and crash safety. `changes.jsonl`
+  gets one line per (box, channel, day) a pass added rows to; `identity_timeline.jsonl` one line
+  whenever a channel's typed model, unit or title changes (a change back included), with the
+  `Date` it was first seen and the `Date` the old identity was last confirmed. Both are read by
+  position, never by time. Every writer holds an OS lock (`state/anchorkey.lock`, released by
+  the OS if the process dies; a multi-pass run takes it per pass). A pass writes a `pulling`
+  marker before its first write and removes it at the end; the next pull repairs a crashed run
+  first. `anchorkey repair --run RUN` appends what a crashed run should have logged, counted from
+  bronze rows' `capture_run` (detail requests included), and never rewrites a line;
+  `anchorkey repair --rebuild` regenerates both logs from bronze and the captures, ordering
+  captures by `seq` within a run, and renames the replaced files aside. `anchorkey run` stores
+  each reading's lineage, counts fetched rows it skips by reason (`null_value`, `missing_field`)
+  in the pass report, saves identity confirmations right after each detail request, and writes
+  the run manifest as soon as the clock is checked; the conflict log names the capture that
+  disagreed.
 - `anchorkey.pipeline.checkpoint`: per-sensor `caught_up_to` and per-box probe times, saved
   atomically, refusing to move backwards. Written after the sink, so a crash between the two
   repeats a window instead of losing it.
