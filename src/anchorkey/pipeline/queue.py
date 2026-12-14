@@ -40,12 +40,13 @@ THE CHANNEL GUARD (pass / mismatch / unknown)
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import math
 from pathlib import Path
 
 from ..candidates import CandidateIndex, split_decided
-from ..labels import Ledger, load as load_ledger
+from ..labels import Ledger, load as load_ledger, warnings as ledger_warnings
 from ..rules import Rules
 from . import store
 
@@ -283,7 +284,7 @@ def build_queue(rules: Rules, root: str | Path, *, ledger: Ledger | str | Path |
         if c["model_key"] in units and _guard(units, c["model_key"], c["unit_key"]) == "mismatch":
             groups.setdefault((c["model_key"], c["unit_key"]), []).append(c)
     for (m, u), cs in sorted(groups.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
-        items.append({"kind": "unit_mismatch", "keys": [m], "unit": u,
+        items.append({"kind": "unit_mismatch", "keys": [m], "unit": u, "part_units": sorted(units[m]),
                       "why": f"{m!r} is typed with unit {u!r}, which the rules do not list for it "
                              f"({', '.join(sorted(units[m]))})",
                       "impact": _impact(cs), "boxes": _boxes(cs, [m], units, by_box),
@@ -326,10 +327,17 @@ def build_queue(rules: Rules, root: str | Path, *, ledger: Ledger | str | Path |
     items.sort(key=lambda it: (-it["impact"]["rows"], rank[it["kind"]], it["keys"], it.get("unit") or "",
                                [b["entity_id"] for b in it["boxes"]],
                                [ch["sensor_id"] for b in it["boxes"] for ch in b["channels"]]))
+    for it in items:
+        ident = [it["kind"], it["keys"], it.get("unit"),
+                 sorted((b["entity_id"], ch["sensor_id"]) for b in it["boxes"] for ch in b["channels"])]
+        it["id"] = hashlib.sha256(json.dumps(ident, ensure_ascii=False).encode()).hexdigest()[:12]
+    warns = ledger_warnings(ledger, as_of=as_of) if ledger is not None else []
+    for it in items:
+        it["warnings"] = [w for w in warns if any(repr(k) in w for k in it["keys"])]
     missing = [{"entity_id": c["entity_id"], "sensor_id": c["sensor_id"], "typed": c["model"], "title": c["title"],
                 "unit": c["unit"], "rows": c["rows"]} for c in chans if c["model_key"] is None]
     return {"source": rules.source_id, "as_of": _fmt(as_of) if isinstance(as_of, dt.datetime) else as_of,
             "ledger_sha256": ledger.sha256(as_of) if ledger is not None else None,
-            "channels": len(chans), "items": items,
+            "channels": len(chans), "items": items, "ledger_warnings": warns,
             "missing_key": sorted(missing, key=lambda m: (-m["rows"], m["entity_id"], m["sensor_id"])),
             "value_range": {k: sum(1 for c in chans if c["value_range"] == k) for k in ("fit", "misfit", "unknown")}}

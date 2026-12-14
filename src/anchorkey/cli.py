@@ -8,7 +8,7 @@ cli.py — the `anchorkey` command. Standard library only (argparse).
     anchorkey labels add LEDGER --source S --action A [--regime R --key K ...] --evidence E
     anchorkey run --source opensensemap --entities BOXES.txt --out DIR [--passes N]
     anchorkey repair --source opensensemap --out DIR (--run RUN_ID | --rebuild)
-    anchorkey queue --source opensensemap --out DIR [--ledger LEDGER] [--as-of TS] [--write FILE]
+    anchorkey queue --source opensensemap --out DIR [--ledger LEDGER] [--as-of TS] [--write FILE] [--html FILE]
 
 `validate` exits 0 when every ledger is valid and 1 otherwise, so it can gate a CI job or a
 pre-commit hook. `warnings` lists allowed divergences worth a look and always exits 0 for a valid
@@ -138,10 +138,14 @@ def _cmd_queue(args: argparse.Namespace) -> int:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 1
     text = json.dumps(doc, indent=1, ensure_ascii=False, default=str) + "\n"
+    if args.html:
+        from .pipeline.queue_html import render
+        Path(args.html).write_text(render(doc), encoding="utf-8")
+        print(f"{len(doc['items'])} item(s) -> {args.html} (open it in a browser; it downloads decisions.json)")
     if args.write:
         Path(args.write).write_text(text, encoding="utf-8")
         print(f"{len(doc['items'])} item(s), {len(doc['missing_key'])} missing-key channel(s) -> {args.write}")
-    else:
+    elif not args.html:
         sys.stdout.write(json.dumps(doc, indent=1, ensure_ascii=True, default=str) + "\n")
     return 0
 
@@ -215,6 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     qu.add_argument("--ledger", help="the label ledger (omit: every key is undecided)")
     qu.add_argument("--as-of", dest="as_of", help="UTC transaction time (default: the ledger's last line)")
     qu.add_argument("--write", help="write the queue to this JSON file instead of standard output")
+    qu.add_argument("--html", help="write the queue as a page to read and decide on (no server needed)")
     qu.set_defaults(func=_cmd_queue)
     return parser
 

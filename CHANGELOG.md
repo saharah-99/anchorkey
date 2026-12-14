@@ -123,6 +123,12 @@ them under a placeholder).
   changes; channels with no natural key are listed apart. Each item shows its impact and, per
   box, every channel with the key and a guard answer (pass, mismatch, or unknown, never taken as a
   pass); the proposal fields are left for the person who verifies the item at the source.
+  `anchorkey queue --html FILE` writes the queue as one self-contained page (no server, nothing
+  fetched): sortable and filterable items, guard answers colour-coded, ledger warnings and notes
+  on the items they concern, and per item the fields to decide; it downloads a `decisions.json`
+  and never writes the ledger. Store values (free user text) are shown as text, never as markup.
+  On a unit item the page also takes a unit spelling (this typed unit means a unit the part has),
+  exported apart under `rules_changes`: a rules change, never a rewrite of the typed value.
 - `anchorkey.pipeline.checkpoint`: per-sensor `caught_up_to` and per-box probe times, saved
   atomically, refusing to move backwards. Written after the sink, so a crash between the two
   repeats a window instead of losing it.

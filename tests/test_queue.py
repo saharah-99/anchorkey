@@ -115,6 +115,7 @@ def test_the_guard_never_treats_unknown_as_pass(tmp_path):
     assert nv_pms["boxes"][0]["suggested_scope"] == {"pms7003": "channel"}
     [mm] = items(doc, "unit_mismatch")
     assert (mm["keys"], mm["unit"], mm["impact"]["channels"]) == (["hdc1080"], "μg/m3", 1)
+    assert mm["part_units"] == ["%", "c°", "oc", "°c"]   # what a unit-spelling decision can point at (D-107)
 
 
 def test_a_box_wide_scope_is_suggested_only_when_every_channel_passes(tmp_path):
@@ -172,3 +173,47 @@ def test_cli_writes_the_queue(tmp_path, capsys):
     assert main(["queue", "--source", "opensensemap", "--out", str(tmp_path), "--write", str(out)]) == 0
     assert capsys.readouterr().out.startswith("1 item(s), 0 missing-key channel(s)")
     assert json.loads(out.read_text("utf-8"))["items"][0]["kind"] == "no_verdict"
+
+
+# --------------------------------------------------------------------------- #
+# The page to read and decide on (D-106).
+# --------------------------------------------------------------------------- #
+def _embedded(html: str) -> dict:
+    start = html.index('<script type="application/json" id="queue">') + len('<script type="application/json" id="queue">')
+    return json.loads(html[start:html.index("</script>", start)])
+
+
+def test_the_page_embeds_the_queue_and_no_title_can_break_out(tmp_path):
+    from anchorkey.pipeline.queue_html import DECISIONS_FORMAT, render
+    hostile = '</script><script>alert("x")</script><!-- & "quotes"'
+    channel(tmp_path, "b1", "s1", "HDC1080", "%", hostile)
+    doc = build_queue(RULES, tmp_path)
+    html = render(doc)
+    assert html.count("</script>") == 2                    # the data block's and the code block's own
+    assert _embedded(html) == json.loads(json.dumps(doc, default=str))
+    assert _embedded(html)["items"][0]["boxes"][0]["channels"][0]["title"] == hostile
+    assert DECISIONS_FORMAT in html and "innerHTML" not in html
+    assert "http://" not in html.replace("http://www.w3.org", "") and "<link" not in html   # nothing fetched
+
+
+def test_items_have_stable_ids_and_carry_the_ledger_warnings_that_name_their_keys(tmp_path):
+    channel(tmp_path, "b1", "s1", "HHDC1080", "%", "Feuchte")
+    channel(tmp_path, "b1", "s2", "HDC1080", "%", "Feuchte")
+    led = tmp_path / "labels.jsonl"
+    v = lambda **kw: {"source": "opensensemap", "regime": "user_typed", "evidence": EV, **kw}
+    labels.append(led, v(action="same_as", key="hhdc1080", canonical="hdc1080"), recorded_at="2026-12-16T00:00:00Z")
+    labels.append(led, v(action="same_as", key="hhdc1080", canonical="sds011", entity_id="b1"), recorded_at="2026-12-16T00:00:00Z")
+    labels.append(led, v(action="is_entity", key="hdc1080", entity_id="b1", sensor_id="s2"), recorded_at="2026-12-16T00:00:00Z")
+    doc = build_queue(RULES, tmp_path, ledger=led)
+    assert len(doc["ledger_warnings"]) >= 1
+    ids = [i["id"] for i in doc["items"]]
+    assert len(set(ids)) == len(ids) and ids == [i["id"] for i in build_queue(RULES, tmp_path, ledger=led)["items"]]
+    assert all(i["warnings"] for i in doc["items"] if "hhdc1080" in i["keys"])
+
+
+def test_cli_writes_the_page(tmp_path, capsys):
+    channel(tmp_path, "b1", "s1", "HDC1080", "%", "Feuchte")
+    page = tmp_path / "queue.html"
+    assert main(["queue", "--source", "opensensemap", "--out", str(tmp_path), "--html", str(page)]) == 0
+    assert "queue.html" in capsys.readouterr().out
+    assert _embedded(page.read_text("utf-8"))["items"][0]["kind"] == "no_verdict"
