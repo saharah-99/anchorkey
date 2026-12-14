@@ -276,3 +276,82 @@ def test_a_revision_past_28_digits_is_not_rounded_away(tmp_path):
     write_readings(tmp_path, [r(value="1")])                       # one revision
     write_readings(tmp_path, [r(value="1." + "0" * 27 + "1")])     # another, 29 digits
     assert len((tmp_path / "conflicts.jsonl").read_text(encoding="utf-8").splitlines()) == 2
+
+
+# --------------------------------------------------------------------------- #
+# K8: lineage carried in the bronze row (work order D-096, D-098).
+# --------------------------------------------------------------------------- #
+def cap(run="20261213T035521Z-94297673", seq=2, sha="a" * 64, server="Sun, 13 Dec 2026 03:55:22 GMT"):
+    return {"run": run, "seq": seq, "sha256": sha, "server_time": server}
+
+
+def test_a_written_reading_carries_exactly_its_captures_four_lineage_fields(tmp_path):
+    write_readings(tmp_path, [r()], capture=cap())
+    [row] = read_readings(tmp_path, "opensensemap", "b1", "s1")
+    assert {k: row[k] for k in ("capture_run", "capture_seq", "capture_sha256", "server_time")} == {
+        "capture_run": "20261213T035521Z-94297673", "capture_seq": 2, "capture_sha256": "a" * 64,
+        "server_time": "Sun, 13 Dec 2026 03:55:22 GMT"}
+    assert set(row) == {"source", "entity_id", "sensor_id", "observed_at", "value", "record_key",
+                        "capture_run", "capture_seq", "capture_sha256", "server_time"}
+
+
+def test_a_duplicate_or_a_revision_keeps_the_first_captures_lineage(tmp_path):
+    write_readings(tmp_path, [r(value="13.5")], capture=cap(seq=2))
+    before = (tmp_path / "readings/opensensemap/b1/s1/2026-12-05.jsonl").read_bytes()
+    res = write_readings(tmp_path, [r(value="13.50")], capture=cap(run="later-run", seq=9, sha="b" * 64))
+    assert res.duplicates == 1
+    res = write_readings(tmp_path, [r(value="14.0")], capture=cap(run="later-run", seq=10, sha="c" * 64))
+    assert res.conflicts == 1
+    assert (tmp_path / "readings/opensensemap/b1/s1/2026-12-05.jsonl").read_bytes() == before
+    [row] = read_readings(tmp_path, "opensensemap", "b1", "s1")
+    assert (row["capture_run"], row["capture_seq"], row["value"]) == ("20261213T035521Z-94297673", 2, "13.5")
+
+
+def test_without_a_capture_rows_have_none_of_the_four_fields(tmp_path):
+    write_readings(tmp_path, [r()])
+    [row] = read_readings(tmp_path, "opensensemap", "b1", "s1")
+    assert not {"capture_run", "capture_seq", "capture_sha256", "server_time"} & set(row)
+
+
+def test_a_capture_without_a_date_header_stores_server_time_null(tmp_path):
+    write_readings(tmp_path, [r()], capture=cap(server=None))
+    [row] = read_readings(tmp_path, "opensensemap", "b1", "s1")
+    assert "server_time" in row and row["server_time"] is None
+
+
+@pytest.mark.parametrize("bad", [
+    {"run": "x", "seq": 1, "sha256": "a" * 64},                                  # a key missing
+    {**cap(), "server_time_unknown": True},                                      # a fifth key
+    cap(run=""), cap(seq=0), cap(seq=True), cap(seq="2"), cap(sha="A" * 64), cap(sha="a" * 63),
+    cap(server=1700000000), "not a dict",
+])
+def test_a_malformed_capture_is_refused_before_anything_is_written(tmp_path, bad):
+    with pytest.raises(ValueError):
+        write_readings(tmp_path, [r()], capture=bad)
+    assert not (tmp_path / "readings").exists()
+
+
+@pytest.mark.parametrize("content, expect", [
+    (b"", b""),
+    (b'{"a":1}\n', b'{"a":1}\n'),
+    (b'{"a":1}\n{"b":', b'{"a":1}\n'),
+    (b'{"b":', b""),
+    (b'{"a":1}\n' + b"x" * 200_000, b'{"a":1}\n'),             # torn line longer than one block
+    (b"y" * 150_000 + b"\n" + b"z" * 10, b"y" * 150_000 + b"\n"),
+])
+def test_repair_tail_cuts_only_a_torn_last_line(tmp_path, content, expect):
+    from anchorkey.pipeline.sink import _repair_tail
+    p = tmp_path / "log.jsonl"
+    p.write_bytes(content)
+    _repair_tail(p)
+    assert p.read_bytes() == expect
+
+
+def test_repair_tail_does_not_read_the_whole_file(tmp_path, monkeypatch):
+    from anchorkey.pipeline import sink
+    p = tmp_path / "log.jsonl"
+    p.write_bytes(b'{"a":1}\n' * 100_000 + b'{"torn"')
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("read the whole file"))
+    sink._repair_tail(p)
+    monkeypatch.undo()
+    assert p.read_bytes().endswith(b'{"a":1}\n') and p.stat().st_size == 800_000

@@ -12,8 +12,10 @@ decided by a person in the label ledger (`anchorkey.labels`).
 THE THREE IDENTITY REGIMES (one per identity field)
     user_typed       a person typed the identifier (openSenseMap `sensorType`). The only key is
                      the natural key of the string; spellings that normalize alike collapse,
-                     everything else stays apart until a person decides.
-                     Fields: path, [missing]
+                     everything else stays apart until a person decides. An optional
+                     `label` path reads text typed beside it (openSenseMap's channel `title`):
+                     evidence a verdict can be scoped to, never a key. A blank label is none.
+                     Fields: path, [missing], [label]
     platform_keyed   the platform assigns a code and a person types a name beside it (Smart
                      Citizen `hardware.slug` + `hardware.name`). The code is the key, kept
                      verbatim; the name is recorded as a label under it and never mints a key.
@@ -133,7 +135,7 @@ _RECORDS = {"items": (str, True), "entity_id": (str, True), "sensors": (str, Fal
             "observed_at_scope": (str, False)}
 _REGIME_KEYS = {
     "user_typed": {"regime": (str, True), "scope": (str, False), "path": (str, True),
-                   "missing": (list, False)},
+                   "missing": (list, False), "label": (str, False)},
     "platform_keyed": {"regime": (str, True), "scope": (str, False), "key": (str, True),
                        "label": (str, True), "missing_keys": (list, False),
                        "missing_labels": (list, False), "conflict_check": (str, False)},

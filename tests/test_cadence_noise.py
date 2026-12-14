@@ -184,6 +184,17 @@ def test_deadband_keeps_moves_larger_than_the_bound():
     assert res.kept[-1]["flags"] == ["not_numeric"]
 
 
+@pytest.mark.parametrize("bad", [float("nan"), "nan", "NaN", float("inf"), "-inf", "Infinity"])
+def test_non_finite_values_are_not_numeric_and_never_become_the_reference(bad):
+    # A leading NaN used to become the reference: |v - nan| > bound is False, so every later
+    # reading was dropped.
+    res = deadband([{"value": bad}, {"value": 10}, {"value": 20}, {"value": 30}], B)
+    assert [r["value"] for r in res.kept if r["flags"] != ["not_numeric"]] == [10, 20, 30]
+    assert res.not_numeric == 1 and res.total == 4
+    mid = deadband([{"value": 10}, {"value": bad}, {"value": 10.5}, {"value": 12}], B)
+    assert [r["value"] for r in mid.kept if r["flags"] != ["not_numeric"]] == [10, 12]
+
+
 def test_pinned_readings_are_counted_and_flagged():
     res = deadband([{"value": "99.90"}] * 50 + [{"value": "80.0"}], B)
     assert res.at_range_limit == 50 and len(res.kept) == 2

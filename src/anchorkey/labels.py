@@ -34,11 +34,15 @@ THE CLOSED ACTION SET (anything else is a load error)
     distinct_from   the key and `other` are different entities; never merge them
     retract         withdraw an earlier line (`retracts` = its seq), with a `reason`
 
-    A verdict targets (key, label, entity_id). `label` and `entity_id` are optional and narrow
-    the verdict: a key-only verdict covers every record with that key; one with an `entity_id`
-    covers one device. That is how a CONFLICT is adjudicated, e.g. a device whose platform key
-    says one model while its human-entered name says another: a `same_as` scoped to that
-    device's entity_id. When several verdicts match a record, the most specific one wins.
+    A verdict targets (key, label, entity_id, sensor_id). The last three are optional and
+    narrow the verdict: a key-only verdict covers every record with that key; one with an
+    `entity_id` covers one device; one with `entity_id` and `sensor_id` covers one channel of it
+    (an openSenseMap box can type one model name on channels that are different parts).
+    `sensor_id` needs `entity_id` and does not combine with `label`. That is how a CONFLICT is
+    adjudicated, e.g. a device whose platform key says one model while its human-entered name
+    says another: a `same_as` scoped to that device's entity_id. When several verdicts match a
+    record, the most specific one wins: channel > entity + label > entity > label > key.
+    A verdict may carry `evidence_grade` (High, Medium, Low): how strongly the evidence settles it.
 
 KEYS ARE VALIDATED BY IDENTITY REGIME
     user_typed       keys must already be natural keys (normalize(k) == k, not empty), because
@@ -47,19 +51,33 @@ KEYS ARE VALIDATED BY IDENTITY REGIME
     curated          may matter); they only have to be non-empty, with no surrounding
                      whitespace and no invisible control or format characters
 
-WHAT IS CHECKED (at every prefix, not just the final file)
+WHAT IS CHECKED (at every prefix an `as_of` can see, not just the final file)
     one source per file; seq = 1, 2, 3 ...; recorded_at in UTC and never decreasing;
     no unknown fields; for each target, no two live verdicts with overlapping valid time;
-    1-hop acyclicity (a canonical key is never itself an alias, so there are no chains and no
-    cycles); no `same_as` and `distinct_from` on the same pair, at the same scope, at the same
-    valid time.
+    no `same_as` and `distinct_from` on the same pair, at the same scope, at the same valid time.
+
+    ONE STEP. Wherever a's winning verdict for a record at a time is `same_as a -> b`, b's
+    winning verdict for that same record and time is nothing or `is_entity b`. So every record
+    resolves in one lookup and there are no chains and no cycles. Scope matters: a box fix
+    `same_as b -> c` next to a key-level alias `same_as a -> b` needs `same_as a -> c` in that
+    box, or a record typed `a` there would resolve in two steps; a fix in one box never blocks
+    an alias scoped to another. The records are open-ended, but only finitely many cells can
+    behave differently (the boxes, channels and titles the verdicts name, one "any other" value
+    on each, and the valid-time intervals between their bounds), so the check is exact.
 
     Checking every prefix matters: if a ledger is valid only after a later retract, a run whose
     `as_of` falls before that retract would see two contradictory verdicts. So the order a
-    correction must follow is enforced: retract first, then re-add.
+    correction must follow is enforced: retract first, then re-add. A correction that is only
+    valid as a set is recorded with append_batch(): one recorded_at, so no `as_of` sees half.
+
+WARNINGS (warnings(); never errors)
+    A misspelling alias (a key- or title-level `same_as a -> b`) that resolves differently from
+    its canonical in some cell, e.g. a genuine part kept by `is_entity` on one channel of a box
+    whose other channels carry the misspelling. It can be true, so it is shown, not refused.
 
 ONE WRITER AT A TIME
-    The file is meant to live in git. Two people appending on two branches both write the next
+    Every write (append, append_batch) rewrites the file to a temp copy, flushes it and swaps it
+    in, so a crash leaves the old ledger or the new one. The file is meant to live in git. Two people appending on two branches both write the next
     `seq` at the end of the file, which git reports as a merge conflict; re-append after merging.
 
 THE CLOCK
@@ -80,6 +98,7 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 from .ingestion.normalize import normalize
+from .manifest import atomic_write
 
 __all__ = [
     "ACTIONS",
@@ -92,6 +111,9 @@ __all__ = [
     "validate",
     "append",
     "export_mapping",
+    "append_batch",
+    "warnings",
+    "EVIDENCE_GRADES",
 ]
 
 REGIMES = ("user_typed", "platform_keyed", "curated")
@@ -101,28 +123,33 @@ ACTIONS = ("is_entity", "not_an_entity", "same_as", "distinct_from", "retract")
 # valid time.
 _RESOLUTIONS = ("is_entity", "not_an_entity", "same_as")
 
+EVIDENCE_GRADES = ("High", "Medium", "Low")
+
 _COMMON_REQUIRED = ("seq", "recorded_at", "source", "action")
 _VERDICT_REQUIRED = ("regime", "key", "evidence")
-_VERDICT_OPTIONAL = ("label", "entity_id", "valid_from", "valid_to", "note")
+_VERDICT_OPTIONAL = ("label", "entity_id", "sensor_id", "valid_from", "valid_to", "note",
+                     "evidence_grade", "batch")
 _FIELDS = {
     "is_entity": (_VERDICT_REQUIRED, _VERDICT_OPTIONAL),
     "not_an_entity": (_VERDICT_REQUIRED, _VERDICT_OPTIONAL),
     "same_as": (_VERDICT_REQUIRED + ("canonical",), _VERDICT_OPTIONAL),
     "distinct_from": (_VERDICT_REQUIRED + ("other",), _VERDICT_OPTIONAL),
-    "retract": (("retracts", "reason"), ("note",)),
+    "retract": (("retracts", "reason"), ("note", "batch")),
 }
 # The order fields are written in, so a ledger written by this module diffs cleanly.
 _FIELD_ORDER = (
-    "seq", "recorded_at", "source", "action", "regime", "key", "label", "entity_id",
-    "canonical", "other", "valid_from", "valid_to", "retracts", "reason", "evidence", "note",
+    "seq", "batch", "recorded_at", "source", "action", "regime", "key", "label", "entity_id",
+    "sensor_id", "canonical", "other", "valid_from", "valid_to", "retracts", "reason", "evidence",
+    "evidence_grade", "note",
 )
 
-# Columns of export_mapping(), in order. `specificity` is 0 (key only) to 3 (key + label +
-# entity_id); a consumer joining on (key, label, entity_id, valid time) keeps the highest.
+# Columns of export_mapping(), in order. `specificity` is 0 (key only), 1 (key + label),
+# 2 (key + entity_id), 3 (key + label + entity_id) or 4 (key + entity_id + sensor_id: one
+# channel); a consumer joining on (key, label, entity_id, sensor_id, valid time) keeps the highest.
 MAPPING_COLUMNS = (
-    "source", "regime", "key", "label", "entity_id", "specificity", "resolution",
-    "canonical_key", "valid_from", "valid_to", "seq", "recorded_at", "evidence",
-    "as_of", "ledger_sha256",
+    "source", "regime", "key", "label", "entity_id", "sensor_id", "specificity", "resolution",
+    "canonical_key", "valid_from", "valid_to", "seq", "batch", "recorded_at", "evidence",
+    "evidence_grade", "as_of", "ledger_sha256",
 )
 
 _TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -170,6 +197,19 @@ def _has_invisible(s: str) -> bool:
     return any(unicodedata.category(ch) in ("Cc", "Cf") for ch in s)
 
 
+def clean_label(value: object) -> str | None:
+    """A typed label (a channel title) in the one form the ledger can name: control characters
+    (tab, CR, LF, ...) become spaces, format characters (zero-width space, BOM, ...) are removed,
+    outer whitespace is trimmed, and an empty result is no label (None). Used wherever a title is
+    read, so an observed title can always be written in a verdict exactly as it was observed."""
+    if value is None:
+        return None
+    s = value if isinstance(value, str) else str(value)
+    s = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in s
+                if unicodedata.category(ch) != "Cf").strip()
+    return s or None
+
+
 def _check_key(value: object, regime: str, field: str) -> str | None:
     """Return a problem description, or None if `value` is a valid key under `regime`."""
     if not isinstance(value, str) or not value:
@@ -209,6 +249,7 @@ class Entry:
     key: str | None = None
     label: str | None = None
     entity_id: str | None = None
+    sensor_id: str | None = None
     canonical: str | None = None
     other: str | None = None
     valid_from: datetime | None = None
@@ -217,14 +258,26 @@ class Entry:
     reason: str | None = None
     evidence: str | None = None
     note: str | None = None
+    evidence_grade: str | None = None
+    batch: int | None = None
 
     @property
-    def target(self) -> tuple[str | None, str | None, str | None]:
-        return (self.key, self.label, self.entity_id)
+    def target(self) -> tuple[str | None, str | None, str | None, str | None]:
+        return (self.key, self.label, self.entity_id, self.sensor_id)
 
     @property
     def specificity(self) -> int:
+        """Most specific first: channel (entity_id + sensor_id) 4 > entity_id + label 3 >
+        entity_id 2 > label 1 > key alone 0."""
+        if self.sensor_id is not None:
+            return 4
         return (2 if self.entity_id is not None else 0) + (1 if self.label is not None else 0)
+
+    def matches(self, label: object, entity_id: object, sensor_id: object) -> bool:
+        """Does this verdict's scope cover a record with this label, entity and channel?"""
+        return ((self.label is None or self.label == label)
+                and (self.entity_id is None or self.entity_id == entity_id)
+                and (self.sensor_id is None or self.sensor_id == sensor_id))
 
     def covers(self, at: datetime) -> bool:
         """True if valid time `at` falls in [valid_from, valid_to)."""
@@ -270,6 +323,10 @@ class Entry:
         seq = obj["seq"]
         if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
             problems.append(f"seq must be a positive integer, got {seq!r}")
+        batch = obj.get("batch")
+        if batch is not None and (not isinstance(batch, int) or isinstance(batch, bool) or batch < 1
+                                  or (isinstance(seq, int) and batch > seq)):
+            problems.append(f"batch must be a positive integer seq no later than this line's, got {batch!r}")
         try:
             recorded_at = _parse_ts(obj["recorded_at"], "recorded_at")
         except ValueError as exc:
@@ -295,9 +352,17 @@ class Entry:
                 for name in ("key", "canonical", "other"):
                     if obj.get(name) is not None and (p := _check_key(obj[name], regime, name)):
                         problems.append(p)
-            for name in ("label", "entity_id", "evidence"):
+            for name in ("label", "entity_id", "sensor_id", "evidence"):
                 if obj.get(name) is not None and (p := _check_text(obj[name], name)):
                     problems.append(p)
+            if obj.get("sensor_id") is not None:
+                if obj.get("entity_id") is None:
+                    problems.append("sensor_id needs entity_id (a channel is named inside its box)")
+                if obj.get("label") is not None:
+                    problems.append("sensor_id and label do not combine (a channel verdict covers every title)")
+            grade = obj.get("evidence_grade")
+            if grade is not None and grade not in EVIDENCE_GRADES:
+                problems.append(f"evidence_grade must be one of {', '.join(EVIDENCE_GRADES)}, got {grade!r}")
             bounds = {}
             for name in ("valid_from", "valid_to"):
                 raw = obj.get(name)
@@ -317,8 +382,9 @@ class Entry:
                 problems.append("distinct_from: other is the key itself")
             fields.update(
                 regime=regime, key=obj.get("key"), label=obj.get("label"),
-                entity_id=obj.get("entity_id"), canonical=obj.get("canonical"),
-                other=obj.get("other"), evidence=obj.get("evidence"), **bounds,
+                entity_id=obj.get("entity_id"), sensor_id=obj.get("sensor_id"),
+                canonical=obj.get("canonical"), other=obj.get("other"), evidence=obj.get("evidence"),
+                evidence_grade=obj.get("evidence_grade"), **bounds,
             )
         if obj.get("note") is not None and (p := _check_text(obj["note"], "note")):
             problems.append(p)
@@ -326,7 +392,7 @@ class Entry:
         if problems:
             raise ValueError("; ".join(problems))
         return cls(seq=seq, recorded_at=recorded_at, source=obj["source"], action=action,
-                   note=obj.get("note"), **fields)
+                   note=obj.get("note"), batch=batch, **fields)
 
 
 def _overlaps(a: Entry, b: Entry) -> bool:
@@ -351,11 +417,18 @@ def _canonical_line(raw: bytes) -> bytes:
 
 class _State:
     """The live verdicts while replaying the ledger in order. Used to check each new entry
-    against everything recorded before it, which is what makes every prefix valid."""
+    against everything recorded before it, which is what makes every prefix valid.
+
+    Per-line checks (one live resolution per target and valid time, retract before re-add,
+    same-scope distinct_from contradictions) run on every line. The one-step invariant runs at
+    each recorded_at boundary (see _invariant_problems), because only those prefixes can be
+    visible at an `as_of`: a batch shares one recorded_at and is checked whole."""
 
     def __init__(self) -> None:
         self.by_seq: dict[int, Entry] = {}
         self.live: dict[int, Entry] = {}
+        self.index = _Index()
+        self.live_by_key: dict[str, dict[int, Entry]] = {}   # every live verdict, by its key
 
     def problems_with(self, e: Entry) -> list[str]:
         out: list[str] = []
@@ -368,14 +441,17 @@ class _State:
                 out.append(f"retracts seq {e.retracts}, which is already retracted")
             return out
 
-        for other in self.live.values():
-            if other.action == "retract" or not _overlaps(e, other):
+        # A per-line conflict always shares a key with the new line: the same target, or the
+        # other side of a same_as / distinct_from pair.
+        near = {k for k in (e.key, e.canonical, e.other) if k is not None}
+        for other in [x for k in near for x in self.live_by_key.get(k, {}).values()]:
+            if not _overlaps(e, other):
                 continue
             where = f"seq {other.seq}, overlapping valid time"
             # Pair verdicts conflict only at the same scope. A device-scoped same_as (a conflict
             # verdict: this one device's key is wrong) does not contradict a key-level
             # distinct_from (the two models differ); both can be true.
-            same_scope = (e.label, e.entity_id) == (other.label, other.entity_id)
+            same_scope = e.target[1:] == other.target[1:]
             if e.action in _RESOLUTIONS and other.action in _RESOLUTIONS and e.target == other.target:
                 out.append(f"target {_show(e.target)} already has a live {other.action} verdict ({where}); "
                            "retract it first")
@@ -389,35 +465,186 @@ class _State:
             if same_scope and e.action == "distinct_from" and other.action == "same_as" and \
                     {e.key, e.other} == {other.key, other.canonical}:
                 out.append(f"{e.key!r} distinct_from {e.other!r} contradicts same_as ({where})")
-            # 1-hop acyclicity: a canonical is never an alias, and an alias is never a canonical.
-            if e.action == "same_as" and other.action == "same_as":
-                if other.key == e.canonical:
-                    out.append(f"canonical {e.canonical!r} is itself an alias of {other.canonical!r} "
-                               f"({where}); point at {other.canonical!r} directly (one hop only)")
-                if other.canonical == e.key:
-                    out.append(f"{e.key!r} is already the canonical of {other.key!r} ({where}); "
-                               "an alias cannot also be a canonical (one hop only)")
-            if e.action == "same_as" and other.action == "not_an_entity" and other.key == e.canonical:
-                out.append(f"canonical {e.canonical!r} is marked not_an_entity ({where})")
-            if e.action == "not_an_entity" and other.action == "same_as" and other.canonical == e.key:
-                out.append(f"{e.key!r} is the canonical of {other.key!r} ({where}); it cannot be not_an_entity")
         return out
 
-    def apply(self, e: Entry) -> None:
+    def apply(self, e: Entry) -> set[tuple[str, str | None]]:
+        """Apply one line; return what changed as (key, entity_id), entity_id None for a key- or
+        title-level verdict (which can change any box)."""
         self.by_seq[e.seq] = e
-        if e.action == "retract":
-            self.live.pop(e.retracts, None)
-        else:
+        if e.action != "retract":
             self.live[e.seq] = e
+            self.live_by_key.setdefault(e.key, {})[e.seq] = e
+            self.index.add(e)
+            return {(e.key, e.entity_id)}
+        gone = _retracted_by(e, self.by_seq, self.live)
+        for s in gone:
+            x = self.live.pop(s)
+            del self.live_by_key[x.key][s]
+            self.index.remove(x)
+        return {(self.by_seq[s].key, self.by_seq[s].entity_id) for s in gone}
+
+
+def _retracted_by(r: Entry, by_seq: Mapping[int, Entry], live: Mapping[int, Entry]) -> list[int]:
+    """The live lines a retract removes: the line it names, and every other live line of that
+    line's batch (a decision recorded as one batch is withdrawn as one)."""
+    target = by_seq.get(r.retracts)
+    if target is None or r.retracts not in live:
+        return []
+    if target.batch is None:
+        return [r.retracts]
+    return [s for s, x in live.items() if x.batch == target.batch]
+
+
+# --------------------------------------------------------------------------- #
+# The one-step invariant (work order K2 + K6; D-089, D-092, D-094, D-098).
+#
+# Wherever a's winning verdict for a record at a time is `same_as a -> x`, x's winning verdict
+# for that same record and time is nothing or `is_entity x`. Then every record resolves in one
+# step and no cycle exists.
+#
+# The records are open-ended, but only finitely many cells can behave differently. For an alias
+# key a, take the verdicts on a and on every key a points to: the boxes they name (plus one "any
+# other box"), within each box the channels they name (plus "any other channel"), the titles
+# they name that can apply in that box (plus "any other title", which also stands for no title),
+# and the valid-time intervals cut at every bound. Winning verdicts are constant inside a cell,
+# so checking one point per cell checks every record.
+# --------------------------------------------------------------------------- #
+_ANY = object()                                       # "any other" value on an axis
+_DAWN = datetime(1, 1, 1, tzinfo=timezone.utc)       # the start of the first valid-time interval
+
+
+class _Index:
+    """Live resolutions by key, and the aliases pointing at each key."""
+
+    def __init__(self, live: Iterable[Entry] = ()):
+        self.by_key: dict[str, list[Entry]] = {}
+        self._aliases: dict[str, dict[str, int]] = {}      # canonical -> {alias key: live lines}
+        for e in live:
+            self.add(e)
+
+    def add(self, e: Entry) -> None:
+        if e.action in _RESOLUTIONS:
+            self.by_key.setdefault(e.key, []).append(e)
+            if e.action == "same_as":
+                d = self._aliases.setdefault(e.canonical, {})
+                d[e.key] = d.get(e.key, 0) + 1
+
+    def remove(self, e: Entry) -> None:
+        if e.action in _RESOLUTIONS:
+            self.by_key[e.key].remove(e)
+            if e.action == "same_as":
+                d = self._aliases[e.canonical]
+                d[e.key] -= 1
+                if not d[e.key]:
+                    del d[e.key]
+
+    def aliases_of(self, key: str) -> set[str]:
+        return set(self._aliases.get(key, ()))
+
+    def win(self, key: str, label: object, entity: object, sensor: object, at: datetime) -> Entry | None:
+        best = None
+        for e in self.by_key.get(key, ()):
+            if e.covers(at) and e.matches(label, entity, sensor) and (best is None or e.specificity > best.specificity):
+                best = e
+        return best
+
+    def group(self, a: str) -> set[str]:
+        """Alias key a and every key it points to: the keys whose verdicts shape a's cells."""
+        return {a} | {e.canonical for e in self.by_key.get(a, ()) if e.action == "same_as"}
+
+    def cells(self, a: str, boxes: set | None = None):
+        """The cells of alias key a's group: (box, channel, title, start of interval). `boxes`
+        limits them to those boxes (None: every box the group names, plus "any other")."""
+        vs = [e for k in self.group(a) for e in self.by_key.get(k, ())]
+        cuts = sorted({_DAWN} | {t for e in vs for t in (e.valid_from, e.valid_to) if t is not None})
+        global_titles = {e.label for e in vs if e.label is not None and e.entity_id is None}
+        by_box: dict = {}
+        for e in vs:
+            if e.entity_id is not None:
+                chans, titles = by_box.setdefault(e.entity_id, (set(), set()))
+                if e.sensor_id is not None:
+                    chans.add(e.sensor_id)
+                if e.label is not None:
+                    titles.add(e.label)
+        names = [_ANY] + sorted(by_box)
+        for box in (names if boxes is None else [b for b in names if b in boxes]):
+            chans, titles = by_box.get(box, (set(), set()))
+            for ch in [_ANY] + sorted(chans):
+                for title in [_ANY] + sorted(titles | global_titles):
+                    for at in cuts:
+                        yield box, ch, title, at
+
+
+def _scope(entity: object, sensor: object, title: object, at: datetime) -> str:
+    parts = []
+    if entity is not _ANY:
+        parts.append(f"entity_id={entity!r}")
+    if sensor is not _ANY:
+        parts.append(f"sensor_id={sensor!r}")
+    if title is not _ANY and sensor is _ANY:
+        parts.append(f"label={title!r}")
+    where = ", ".join(parts) if parts else "every record"
+    return where + (f", from {_fmt_ts(at)}" if at != _DAWN else "")
+
+
+def _invariant_problems(index: _Index, aliases: Mapping[str, set | None]) -> list[str]:
+    """Check each alias key's cells; `aliases` maps it to the boxes to check (None: all)."""
+    out: list[str] = []
+    seen: set = set()
+    for a in sorted(aliases):
+        for box, ch, title, at in index.cells(a, aliases[a]):
+            w = index.win(a, title, box, ch, at)
+            if w is None or w.action != "same_as":
+                continue
+            x = w.canonical
+            wx = index.win(x, title, box, ch, at)
+            if wx is None or wx.action == "is_entity":
+                continue
+            if (w.seq, wx.seq) in seen:
+                continue
+            seen.add((w.seq, wx.seq))
+            scope = _scope(box, ch, title, at)
+            if wx.action == "same_as":
+                fix = (f"record same_as {a!r} -> {wx.canonical!r} for {scope}" if wx.canonical != a
+                       else f"{a!r} and {x!r} point at each other there (a cycle)")
+            else:
+                fix = f"record {wx.action} {a!r} for {scope}"
+            out.append(f"one hop only: {a!r} -> {x!r} (seq {w.seq}) meets {x!r}'s {wx.action} "
+                       f"(seq {wx.seq}) for {scope}, so a record there would not resolve in one step; {fix}")
+    return out
+
+
+def _aliases_to_check(index: _Index, touched: set[tuple[str, str | None]]) -> dict[str, set | None]:
+    """The alias keys whose groups a change can affect, each with the boxes to re-check: a
+    box-scoped change can only change cells in its own box; a key- or title-level change can
+    change every box, so the whole group is re-checked (None)."""
+    boxes_by_key: dict[str, set | None] = {}
+    for key, entity in touched:
+        cur = boxes_by_key.get(key, set())
+        boxes_by_key[key] = None if (cur is None or entity is None) else cur | {entity}
+    candidates = {k for k in boxes_by_key if any(e.action == "same_as" for e in index.by_key.get(k, ()))}
+    for k in boxes_by_key:
+        candidates |= index.aliases_of(k)
+    out: dict[str, set | None] = {}
+    for a in candidates:
+        acc: set | None = set()
+        for k in index.group(a) & set(boxes_by_key):
+            b = boxes_by_key[k]
+            acc = None if (acc is None or b is None) else acc | b
+        if acc is None or acc:
+            out[a] = acc
+    return out
 
 
 def _show(target: tuple) -> str:
-    key, label, entity_id = target
+    key, label, entity_id, sensor_id = target
     parts = [f"key={key!r}"]
     if label is not None:
         parts.append(f"label={label!r}")
     if entity_id is not None:
         parts.append(f"entity_id={entity_id!r}")
+    if sensor_id is not None:
+        parts.append(f"sensor_id={sensor_id!r}")
     return "(" + ", ".join(parts) + ")"
 
 
@@ -440,10 +667,19 @@ class Ledger:
         state = _State()
         source: str | None = None
         last_ts: datetime | None = None
+        touched: set[str] = set()          # keys changed since the last recorded_at boundary
+        boundary_line = 0
 
         if raw_lines and raw_lines[0].startswith(b"\xef\xbb\xbf"):
             raise LedgerError(["line 1: the file starts with a UTF-8 byte-order mark; save it as "
                                "UTF-8 without BOM (PowerShell 5.1 adds one with -Encoding utf8)"])
+
+        def close_boundary() -> None:
+            # Every prefix an as_of can see ends at a recorded_at boundary: check it whole.
+            if touched:
+                for p in _invariant_problems(state.index, _aliases_to_check(state.index, touched)):
+                    problems.append(f"line {boundary_line} (recorded_at {_fmt_ts(last_ts)}): {p}")
+                touched.clear()
 
         for n, raw in enumerate(raw_lines, start=1):
             body = raw.rstrip(b"\r\n")
@@ -463,6 +699,8 @@ class Ledger:
                 problems.append(f"line {n}: {exc}")
                 continue
 
+            if last_ts is not None and e.recorded_at != last_ts:
+                close_boundary()
             if e.seq != len(entries) + 1:
                 problems.append(f"line {n}: seq is {e.seq}, expected {len(entries) + 1} "
                                 "(seq counts lines from 1 with no gaps)")
@@ -475,12 +713,19 @@ class Ledger:
                 problems.append(f"line {n}: recorded_at {_fmt_ts(e.recorded_at)} is earlier than the "
                                 f"line before ({_fmt_ts(last_ts)}); recorded_at never decreases "
                                 "(a clock that went backwards?)")
+            if e.batch is not None and e.batch != e.seq:
+                prev = entries[-1] if entries else None
+                if prev is None or prev.batch != e.batch or prev.recorded_at != e.recorded_at:
+                    problems.append(f"line {n}: batch {e.batch} must continue the line before it (a batch "
+                                    "is contiguous from the line whose seq is its batch, with one recorded_at)")
             for p in state.problems_with(e):
                 problems.append(f"line {n}: {p}")
-            state.apply(e)
+            touched |= state.apply(e)
             last_ts = max(last_ts, e.recorded_at) if last_ts else e.recorded_at
+            boundary_line = n
             entries.append(e)
             canon.append(_canonical_line(raw))
+        close_boundary()
 
         if problems:
             raise LedgerError(problems)
@@ -509,38 +754,70 @@ class Ledger:
             h.update(line)
         return h.hexdigest()
 
-    def view(self, *, as_of: str | datetime) -> list[Entry]:
-        """The verdicts in force as recorded by `as_of`: retracts applied, retracts removed."""
+    def view(self, *, as_of: str | datetime | None) -> list[Entry]:
+        """The verdicts in force as recorded by `as_of` (None: the whole ledger): retracts
+        applied (a retract withdraws every live line of the named line's batch), retracts removed."""
+        by_seq: dict[int, Entry] = {}
         live: dict[int, Entry] = {}
         for e in self.entries[: self._prefix_len(as_of)]:
+            by_seq[e.seq] = e
             if e.action == "retract":
-                live.pop(e.retracts, None)
+                for s in _retracted_by(e, by_seq, live):
+                    live.pop(s, None)
             else:
                 live[e.seq] = e
         return list(live.values())
 
     # -- valid time --------------------------------------------------------- #
     def resolve(self, key: str, *, valid_at: str | datetime, as_of: str | datetime,
-                label: str | None = None, entity_id: str | None = None) -> Entry | None:
-        """The verdict that applies to a record with this key (and label / entity_id) at valid
-        time `valid_at`, as recorded by `as_of`. The most specific match wins. None means the
-        ledger has no verdict: the record stays unresolved, which is not the same as distinct.
+                label: str | None = None, entity_id: str | None = None,
+                sensor_id: str | None = None) -> Entry | None:
+        """The verdict that applies to a record with this key (and label / entity_id /
+        sensor_id) at valid time `valid_at`, as recorded by `as_of`. The most specific match
+        wins. None means the ledger has no verdict: the record stays unresolved, which is not the
+        same as distinct. One lookup, no chains: the invariant guarantees one step suffices.
         """
         at = _coerce_utc(valid_at, "valid_at")
-        best: Entry | None = None
-        for e in self.view(as_of=as_of):
-            if e.action not in _RESOLUTIONS or e.key != key or not e.covers(at):
-                continue
-            if e.label is not None and e.label != label:
-                continue
-            if e.entity_id is not None and e.entity_id != entity_id:
-                continue
-            if best is None or e.specificity > best.specificity:
-                best = e
-        return best
+        return _Index(self.view(as_of=as_of)).win(key, label, entity_id, sensor_id, at)
 
     def __len__(self) -> int:
         return len(self.entries)
+
+
+def warnings(ledger: "Ledger | str | Path", *, as_of: str | datetime | None = None) -> list[str]:
+    """Divergences that are allowed but worth a look; never errors (validate() ignores them).
+
+    Looks only at live key- and title-level `same_as a -> b` verdicts (no entity_id: the
+    misspelling aliases) and reports each cell that verdict's scope and valid time cover where a
+    resolves differently from b. A key with no winning verdict, or with `is_entity`, resolves to
+    itself. Box- and channel-scoped `same_as` verdicts are hardware fixes, not aliases, and never
+    trigger it. Such a divergence can be true (a genuine part in a box whose other channels carry
+    a misspelling of it), so it is shown, not refused.
+    """
+    if not isinstance(ledger, Ledger):
+        ledger = load(ledger)
+    index = _Index(ledger.view(as_of=as_of))
+
+    def final(key, title, box, ch, at):
+        w = index.win(key, title, box, ch, at)
+        if w is None or w.action == "is_entity":
+            return key
+        return w.canonical if w.action == "same_as" else None
+
+    out: list[str] = []
+    for keyed in sorted({e.key for es in index.by_key.values() for e in es
+                         if e.action == "same_as" and e.entity_id is None}):
+        aliases = [e for e in index.by_key[keyed] if e.action == "same_as" and e.entity_id is None]
+        for box, ch, title, at in index.cells(keyed):
+            for v in aliases:
+                if not (v.covers(at) and v.matches(title, box, ch)):
+                    continue
+                fa, fb = final(keyed, title, box, ch, at), final(v.canonical, title, box, ch, at)
+                if fa != fb:
+                    out.append(f"{keyed!r} is an alias of {v.canonical!r} (seq {v.seq}), but for "
+                               f"{_scope(box, ch, title, at)} it resolves to {fa!r} and {v.canonical!r} "
+                               f"resolves to {fb!r}")
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -574,18 +851,15 @@ def _serialize(record: Mapping) -> bytes:
     return (json.dumps(record, ensure_ascii=False, separators=(", ", ": ")) + "\n").encode("utf-8")
 
 
-def append(path: str | Path, record: Mapping, *, recorded_at: str | datetime | None = None) -> Entry:
-    """Append one verdict to the ledger at `path` (created if missing) and return it.
-
-    `record` holds the verdict fields (action, regime, key, ...). `seq` is assigned here and
-    `recorded_at` defaults to now (UTC, whole seconds). The new line is checked against the
-    whole existing ledger BEFORE anything is written, so an invalid verdict never lands. After
-    writing, the file is read back and the last entry compared to what was meant to be written.
-    """
-    path = Path(path)
-    if "seq" in record or "recorded_at" in record:
-        raise ValueError("seq and recorded_at are assigned by append(); leave them out of the record")
-
+def _write(path: Path, records: list[Mapping], recorded_at, *, batch: bool) -> list[Entry]:
+    """Append `records` as one all-or-nothing write. The ledger as it WOULD be (with exactly the
+    bytes about to be written) is validated first; then the whole file is written to a temp file,
+    flushed to disk and swapped in, so a crash leaves the old ledger or the new one, never part
+    of a batch. Finally the file is read back and compared with what was meant."""
+    for record in records:
+        for name in ("seq", "recorded_at", "batch"):
+            if name in record:
+                raise ValueError(f"{name} is assigned by the ledger writer; leave it out of the record")
     raw_lines = _read_lines(path) if path.exists() else []
     existing = Ledger.from_lines(raw_lines, path)   # refuse to append to an invalid ledger
 
@@ -593,39 +867,70 @@ def append(path: str | Path, record: Mapping, *, recorded_at: str | datetime | N
         ts = datetime.now(timezone.utc).replace(microsecond=0)
     else:
         ts = _coerce_utc(recorded_at, "recorded_at")
-    obj = {"seq": len(existing) + 1, "recorded_at": _fmt_ts(ts), **record}
-    try:
-        entry = Entry.from_record(obj)
-    except ValueError as exc:
-        raise LedgerError([f"new entry: {exc}"]) from None
-    line = _serialize(entry.to_record())
+    first = len(existing) + 1
+    entries, new_lines = [], []
+    for i, record in enumerate(records):
+        obj = {"seq": first + i, "recorded_at": _fmt_ts(ts), **record}
+        if batch:
+            obj["batch"] = first
+        try:
+            entry = Entry.from_record(obj)
+        except ValueError as exc:
+            raise LedgerError([f"new entry {i + 1}: {exc}"]) from None
+        entries.append(entry)
+        new_lines.append(_serialize(entry.to_record()))
 
-    # Validate the ledger as it WOULD be, with exactly the bytes about to be written.
-    Ledger.from_lines([*raw_lines, line], path)
+    old = b"".join(raw_lines)
+    if old and not old.endswith(b"\n"):
+        old += b"\n"
+    Ledger.from_lines([*_split(old), *new_lines], path)
 
-    Path(path).parent.mkdir(parents=True, exist_ok=True)     # a new ledger may need its folder
-    with open(path, "ab") as fh:
-        if raw_lines and not raw_lines[-1].endswith(b"\n"):
-            fh.write(b"\n")
-        fh.write(line)
-
+    atomic_write(path, old + b"".join(new_lines))
     reread = load(path)
-    if len(reread) != entry.seq or reread.entries[-1] != entry:
-        raise LedgerError([f"read-back check failed: the last line of {path} is not the entry "
-                           "that was written"])
-    return entry
+    if len(reread) != entries[-1].seq or reread.entries[-len(entries):] != tuple(entries):
+        raise LedgerError([f"read-back check failed: the last lines of {path} are not the entries "
+                           "that were written"])
+    return entries
+
+
+def _split(data: bytes) -> list[bytes]:
+    return data.splitlines(keepends=True) if data else []
+
+
+def append(path: str | Path, record: Mapping, *, recorded_at: str | datetime | None = None) -> Entry:
+    """Append one verdict to the ledger at `path` (created if missing) and return it.
+
+    `record` holds the verdict fields (action, regime, key, ...). `seq` is assigned here and
+    `recorded_at` defaults to now (UTC, whole seconds). The new line is checked against the
+    whole existing ledger BEFORE anything is written, so an invalid verdict never lands. The
+    write is atomic (see _write); a single line carries no `batch`.
+    """
+    return _write(Path(path), [record], recorded_at, batch=False)[0]
+
+
+def append_batch(path: str | Path, records: Iterable[Mapping], *,
+                 recorded_at: str | datetime | None = None) -> list[Entry]:
+    """Append several lines as ONE decision: all or nothing, one recorded_at, each line stamped
+    `batch` = the seq of the batch's first line (even a one-line batch). The ledger is checked
+    with the whole batch in place, so a correction that is only valid as a set (a retract, a
+    bounded re-add and a new verdict; or a fix and its alias lines) can be recorded, and no
+    as_of ever sees half of it. Retracting any line of the batch later retracts all of it."""
+    records = list(records)
+    if not records:
+        raise ValueError("append_batch needs at least one record")
+    return _write(Path(path), records, recorded_at, batch=True)
 
 
 def export_mapping(ledger: Ledger | str | Path, *, as_of: str | datetime) -> list[dict]:
     """The ledger's resolutions as a plain table: one dict per live verdict, keys MAPPING_COLUMNS.
 
-    Each row maps a target (key, and optionally label / entity_id) to `canonical_key` over the
-    valid-time range [valid_from, valid_to): the key itself for `is_entity`, the canonical for
-    `same_as`, and None for `not_an_entity`. `distinct_from` verdicts are pair constraints, not
-    mappings, so they are not rows here.
+    Each row maps a target (key, and optionally label / entity_id / sensor_id) to
+    `canonical_key` over the valid-time range [valid_from, valid_to): the key itself for
+    `is_entity`, the canonical for `same_as`, and None for `not_an_entity`. `distinct_from`
+    verdicts are pair constraints, not mappings, so they are not rows here.
 
-    To apply it in SQL, join a record on key, on label and entity_id where the row sets them,
-    and on its own timestamp falling in the valid range; keep the row with the highest
+    To apply it in SQL, join a record on key, on label, entity_id and sensor_id where the row
+    sets them, and on its own timestamp falling in the valid range; keep the row with the highest
     `specificity`. Every row carries `as_of` and `ledger_sha256` (the hash of the prefix that
     was visible), so a result can be traced to exactly the verdicts that produced it.
     """
@@ -640,11 +945,12 @@ def export_mapping(ledger: Ledger | str | Path, *, as_of: str | datetime) -> lis
         canonical = {"is_entity": e.key, "same_as": e.canonical, "not_an_entity": None}[e.action]
         rows.append({
             "source": e.source, "regime": e.regime, "key": e.key, "label": e.label,
-            "entity_id": e.entity_id, "specificity": e.specificity, "resolution": e.action,
-            "canonical_key": canonical,
+            "entity_id": e.entity_id, "sensor_id": e.sensor_id, "specificity": e.specificity,
+            "resolution": e.action, "canonical_key": canonical,
             "valid_from": _fmt_ts(e.valid_from) if e.valid_from else None,
             "valid_to": _fmt_ts(e.valid_to) if e.valid_to else None,
-            "seq": e.seq, "recorded_at": _fmt_ts(e.recorded_at), "evidence": e.evidence,
+            "seq": e.seq, "batch": e.batch, "recorded_at": _fmt_ts(e.recorded_at),
+            "evidence": e.evidence, "evidence_grade": e.evidence_grade,
             "as_of": cutoff, "ledger_sha256": digest,
         })
     return rows

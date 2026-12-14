@@ -29,6 +29,7 @@ value = "lastMeasurement.value"
 regime = "user_typed"
 scope = "sensor"
 path = "sensorType"
+label = "title"         # the channel's typed title (e.g. "PM10"): evidence, never a key
 
 [identity.unit]
 regime = "user_typed"

@@ -30,6 +30,17 @@ them under a placeholder).
   `export_mapping(ledger, as_of=...)` returns the resolutions as a plain table, with the SHA-256
   of the ledger prefix visible at `as_of`, which later appends do not change.
 - `anchorkey labels add` and `anchorkey labels validate` (console script, standard library only).
+- Ledger scope and checks: a verdict can name one channel (`entity_id` + `sensor_id`, the most
+  specific scope) and carry an optional `evidence_grade` (High, Medium, Low); both are in
+  `export_mapping` (`specificity` 4 for a channel). The ledger enforces one-step resolution
+  directly: wherever `a`'s winning verdict is `same_as a -> b`, `b`'s is nothing or `is_entity b`,
+  checked exactly over the finite cells the verdicts name, so scopes that never meet no longer
+  refuse each other and a fix in one box that an alias also reaches must be recorded for the
+  alias too (the error names the missing line). `append_batch()` records several lines as one
+  decision (all or nothing, one `recorded_at`, a `batch` stamp; retracting one line retracts the
+  batch); every write is a flushed temp file swapped in. `labels.warnings()` and
+  `anchorkey labels warnings` list misspelling aliases that resolve differently from their
+  canonical somewhere: allowed, shown, never errors.
 - `anchorkey.candidates`: the review queue. A deletion-neighbourhood index proposes every pair
   of keys within an edit distance (default: at most 2 edits, both keys at least 4 characters)
   without comparing all pairs, and returns exactly what the all-pairs comparison would.
@@ -83,7 +94,12 @@ them under a placeholder).
   key comes from the data alone (source, entity, sensor, time), so writing the same readings again,
   in any order or batching, leaves the files byte for byte unchanged. A reading that comes back with
   a different value is kept as first seen and logged to `conflicts.jsonl`; values are compared as
-  numbers where possible. Files are replaced atomically.
+  numbers where possible. Files are replaced atomically. Given the capture that delivered them,
+  new rows carry their lineage (`capture_run`, `capture_seq`, `capture_sha256` of the stored
+  response, and `server_time`, its HTTP `Date`); a duplicate or a revision keeps the first.
+  Identity rows keep the channel title as `label` (control and format characters cleaned out, a
+  blank title is none) and as sent (`label_raw`); the openSenseMap rules read it with a new
+  optional `label` path on `user_typed` fields.
 - `anchorkey.pipeline.checkpoint`: per-sensor `caught_up_to` and per-box probe times, saved
   atomically, refusing to move backwards. Written after the sink, so a crash between the two
   repeats a window instead of losing it.
@@ -110,6 +126,8 @@ them under a placeholder).
 - Packaging metadata uses an SPDX licence expression (`Apache-2.0`) and ships `LICENSE` and `NOTICE`.
 
 ### Fixed
+- `pipeline.noise.deadband`: NaN and infinite values are not numbers to compare. A leading NaN used
+  to become the reference value, after which every reading was dropped.
 - `anchorkey run`, after an independent review: a late-data re-check or sweep whose fetch fails is no
   longer marked done (it is retried next pass); re-checks cover every day since the last successful one,
   so a host offline for days leaves no hole; a day both checks would fetch is fetched once; the shortcut

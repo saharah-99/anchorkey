@@ -29,6 +29,7 @@ MATCHING
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -73,20 +74,24 @@ def bounds_for_sensors(rules: Rules, observations: Iterable[dict]) -> dict[tuple
 
 
 def _number(v) -> float | None:
+    """The reading as a finite number, else None. NaN and infinities are not numbers to compare:
+    a NaN taken as the reference would make every later difference NaN, and NaN > bound is
+    False, so every later reading would be dropped."""
     if isinstance(v, bool):
         return None
     try:
-        return float(v)
+        x = float(v)
     except (TypeError, ValueError):
         return None
+    return x if math.isfinite(x) else None
 
 
 def deadband(readings: Iterable[dict], bound: NoiseBound) -> DeadbandResult:
     """Keep a reading if it differs from the last kept one by more than bound.bound.
 
     `readings` are dicts with at least "value" (number or numeric string), in time order. The
-    first reading is always kept. Non-numeric values are kept and counted; they never move the
-    reference value. Kept readings at a range limit carry the flag "at_range_limit".
+    first numeric reading is always kept. Non-numeric values (including NaN and infinities) are
+    kept and counted; they never move the reference value. Kept readings at a range limit carry the flag "at_range_limit".
     """
     res = DeadbandResult()
     last = None

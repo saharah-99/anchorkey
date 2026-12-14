@@ -290,3 +290,54 @@ def test_opensensemap_cohort_identity_report():
     assert (rep["distinct_raw"], rep["distinct_keys"], len(rep["spelling_families"]),
             len(rep["review_pairs"])) == (84, 76, 8, 21)
     assert rep["spelling_families"]["sds011"] == ["SDS 011", "SDS011"]
+
+
+# --------------------------------------------------------------------------- #
+# K3: the channel title is read as a label of the typed model (D-075, D-102).
+# --------------------------------------------------------------------------- #
+def _titles(*titles):
+    box = {"_id": "box1", "sensors": [{"_id": f"s{i}", "sensorType": "SDS011", "unit": "µg/m³", **t}
+                                      for i, t in enumerate(titles)]}
+    return [o for o in extract(json.dumps(box).encode(), load_source("opensensemap")).observations
+            if o["field"] == "sensor_model"]
+
+
+def test_the_title_is_the_label_of_the_typed_model_and_never_a_key():
+    pm10 = _titles({"title": "PM10"})
+    assert [(o["key"], o["label"], o["label_raw"]) for o in pm10] == [("sds011", "PM10", "PM10")]
+
+
+def test_blank_or_missing_titles_are_no_label():
+    obs = _titles({"title": ""}, {"title": "   "}, {}, {"title": None})
+    assert [o["label"] for o in obs] == [None, None, None, None]
+    assert [o["label_raw"] for o in obs] == ["", "   ", None, None]
+
+
+def test_invisible_characters_are_cleaned_from_titles_and_the_raw_title_is_kept(tmp_path):
+    from anchorkey.labels import Ledger, append, load
+    from anchorkey.pipeline.sink import write_identity
+    obs = _titles({"title": "﻿PM2.5​"}, {"title": "PM\r\n10\t"}, {"title": "​"})
+    assert [o["label"] for o in obs] == ["PM2.5", "PM  10", None]
+    assert obs[0]["label_raw"] == "﻿PM2.5​"
+    write_identity(tmp_path, obs)
+    stored = [json.loads(l) for l in (tmp_path / "identity/opensensemap/box1.jsonl").read_text("utf-8").splitlines()]
+    assert {(s["label"], s["label_raw"]) for s in stored} == {
+        ("PM2.5", "﻿PM2.5​"), ("PM  10", "PM\r\n10\t"), (None, "​")}
+    # Every cleaned title can be named in a verdict exactly as observed.
+    led = tmp_path / "labels.jsonl"
+    for o in obs:
+        if o["label"]:
+            append(led, {"source": "opensensemap", "action": "is_entity", "regime": "user_typed",
+                         "key": "sds011", "label": o["label"], "entity_id": "box1",
+                         "evidence": "https://example.invalid/datasheet"},
+                   recorded_at="2026-12-14T00:00:00Z")
+    assert len(load(led).entries) == 2
+
+
+def test_label_is_allowed_on_user_typed_and_its_path_is_checked():
+    from anchorkey.rules import RulesError
+    base = load_source("opensensemap")
+    assert base.field("sensor_model").label == "title" and base.field("unit").label is None
+    text = (Path(__file__).resolve().parents[1] / "src/anchorkey/pipeline/sources/opensensemap.toml").read_text("utf-8")
+    with pytest.raises(RulesError, match="label"):
+        parse_rules(text.replace('label = "title"', 'label = "ti tle"'))

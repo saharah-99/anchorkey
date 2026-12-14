@@ -41,6 +41,7 @@ from typing import Any
 
 from ..candidates import candidate_pairs
 from ..entity_resolution import natural_key
+from ..labels import clean_label
 from ..rules import IdentityField, Rules, parse_rules
 
 __all__ = ["Extract", "extract", "identity_report", "load_source", "redact", "resolve",
@@ -148,11 +149,13 @@ def _observe(f: IdentityField, obj: Any) -> dict:
     if f.regime == "user_typed":
         raw = _as_text(resolve(obj, f.path))
         key = None if raw is None or raw in f.missing else natural_key(raw)
-        return {"raw": raw, "key": key, "label": None, "status": "ok" if key else "missing"}
+        label_raw = _as_text(resolve(obj, f.label)) if f.label else None
+        return {"raw": raw, "key": key, "label": clean_label(label_raw), "label_raw": label_raw,
+                "status": "ok" if key else "missing"}
 
     raw = _as_text(resolve(obj, f.key))
     key = None if raw is None or raw in f.missing_keys else _code(raw)
-    label = _as_text(resolve(obj, f.label)) if f.label else None
+    label = label_raw = _as_text(resolve(obj, f.label)) if f.label else None
     if label is not None and (label in f.missing_labels or not label.strip()):
         label = None
     status = "ok" if key else "missing"
@@ -162,7 +165,7 @@ def _observe(f: IdentityField, obj: Any) -> dict:
             status = "conflict"
     if key and f.regime == "curated" and f.vocabulary is not None and key not in f.vocabulary:
         status = "unseen"
-    return {"raw": raw, "key": key, "label": label, "status": status}
+    return {"raw": raw, "key": key, "label": label, "label_raw": label_raw, "status": status}
 
 
 # --------------------------------------------------------------------------- #

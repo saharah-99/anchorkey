@@ -413,10 +413,25 @@ def replace_file(tmp, path, *, attempts: int = 8) -> None:
             time.sleep(0.025 * 2 ** k)
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
+def atomic_write(path: Path | str, data: bytes) -> None:
+    """Write `data` to `path` all or nothing: a temp file in the same folder, flushed to disk
+    (fsync), then swapped in with replace_file. A reader, or a crash, sees the old file or the
+    new one, never part of either. The temp file is removed if the write fails."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    replace_file(tmp, path)
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        replace_file(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+_atomic_write = atomic_write
 
 
 # --------------------------------------------------------------------------- #

@@ -39,7 +39,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Iterable
 
-from ..manifest import replace_file
+from ..manifest import atomic_write, replace_file
 
 __all__ = ["SinkResult", "record_key", "write_readings", "read_readings", "normalize_time",
            "write_identity"]
@@ -83,14 +83,7 @@ class SinkResult:
     added_rows: list[dict] = field(default_factory=list)
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    replace_file(tmp, path)
+_atomic_write = atomic_write            # one helper, in manifest.py (the ledger uses it too)
 
 
 def append_log(path: Path, lines: Iterable[str]) -> None:
@@ -112,13 +105,28 @@ def append_log(path: Path, lines: Iterable[str]) -> None:
         os.fsync(f.fileno())
 
 
-def _repair_tail(path: Path) -> None:
+def _repair_tail(path: Path, *, block: int = 65536) -> None:
+    """Cut a torn last line (no closing newline) off a log, reading only the file's end: logs grow
+    for the life of a store, so this never reads the whole file."""
     if not path.is_file():
         return
-    data = path.read_bytes()
-    if data and not data.endswith(b"\n"):
-        with open(path, "r+b") as f:
-            f.truncate(data.rfind(b"\n") + 1)
+    with open(path, "r+b") as f:
+        end = f.seek(0, os.SEEK_END)
+        if end == 0:
+            return
+        f.seek(end - 1)
+        if f.read(1) == b"\n":
+            return
+        pos = end
+        while pos > 0:                                  # walk back to the last newline
+            start = max(0, pos - block)
+            f.seek(start)
+            i = f.read(pos - start).rfind(b"\n")
+            if i >= 0:
+                f.truncate(start + i + 1)
+                return
+            pos = start
+        f.truncate(0)                                   # one torn line and nothing before it
 
 
 def _value_key(v) -> str:
@@ -161,10 +169,43 @@ def _load(path: Path) -> dict[str, dict]:
     return rows
 
 
-def write_readings(root: str | Path, readings: Iterable[dict]) -> SinkResult:
+_CAPTURE_FIELDS = ("capture_run", "capture_seq", "capture_sha256", "server_time")
+
+
+def _lineage(capture: dict | None) -> dict:
+    """The four lineage fields a new row carries, from the capture that delivered it.
+
+    `capture` has exactly the keys run, seq, sha256 and server_time: the run id, the capture's
+    sequence number in that run, the SHA-256 of the stored (redacted) response, and the response's
+    HTTP Date header (None when it had none: unknown, never a guess)."""
+    if capture is None:
+        return {}
+    if not isinstance(capture, dict) or set(capture) != {"run", "seq", "sha256", "server_time"}:
+        raise ValueError("capture must have exactly the keys run, seq, sha256, server_time")
+    run, seq, sha, server = capture["run"], capture["seq"], capture["sha256"], capture["server_time"]
+    if not isinstance(run, str) or not run:
+        raise ValueError(f"capture run must be a non-empty string, got {run!r}")
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+        raise ValueError(f"capture seq must be a positive integer, got {seq!r}")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise ValueError(f"capture sha256 must be 64 lowercase hex digits, got {sha!r}")
+    if server is not None and not isinstance(server, str):
+        raise ValueError(f"capture server_time must be a string or None, got {server!r}")
+    return dict(zip(_CAPTURE_FIELDS, (run, seq, sha, server)))
+
+
+def write_readings(root: str | Path, readings: Iterable[dict], *, capture: dict | None = None) -> SinkResult:
     """Merge readings (dicts from pipeline.extract: source, entity_id, sensor_id, observed_at, value)
-    into the sink. Returns what changed. Safe to call again with the same readings."""
+    into the sink. Returns what changed. Safe to call again with the same readings.
+
+    LINEAGE IN THE ROW
+        With `capture` (see _lineage), every row this call ADDS carries capture_run, capture_seq,
+        capture_sha256 and server_time, written in the same atomic file write as the reading. The
+        sink keeps a reading's first value, so the first capture is the true origin of the stored
+        value: a duplicate or a conflicting re-fetch never replaces the lineage. Without
+        `capture`, rows carry none of the four."""
     root = Path(root)
+    lineage = _lineage(capture)
     res = SinkResult()
     by_file: dict[Path, list[dict]] = {}
     for r in readings:
@@ -176,7 +217,7 @@ def write_readings(root: str | Path, readings: Iterable[dict]) -> SinkResult:
                 / _segment(r["sensor_id"], "sensor_id") / f"{at[:10]}.jsonl")
         row = {"source": r["source"], "entity_id": r["entity_id"], "sensor_id": r["sensor_id"],
                "observed_at": at, "value": r["value"],
-               "record_key": record_key(r["source"], r["entity_id"], r["sensor_id"], at)}
+               "record_key": record_key(r["source"], r["entity_id"], r["sensor_id"], at), **lineage}
         by_file.setdefault(path, []).append(row)
 
     conflicts = []
@@ -239,8 +280,9 @@ def write_identity(root: str | Path, observations: Iterable[dict]) -> int:
 
         <root>/identity/<source>/<entity_id>.jsonl
 
-    One row per distinct (sensor, field, raw value, label) ever observed, with the key and status
-    the rules derived from it. Like readings, the row key comes from the data only, so repeating a
+    One row per distinct (sensor, field, raw value, raw label) ever observed, with the key and
+    status the rules derived from it. `label` is the cleaned label a verdict names
+    (labels.clean_label); `label_raw` is the text exactly as the source sent it. Like readings, the row key comes from the data only, so repeating a
     write changes nothing. A sensor renamed by its owner simply gains a second row; the readings
     themselves carry no identity, so a join picks the observation it needs.
     Returns the number of rows added.
@@ -251,11 +293,13 @@ def write_identity(root: str | Path, observations: Iterable[dict]) -> int:
         if not o.get("source") or not o.get("entity_id"):
             continue
         sensor = o.get("sensor_id")
+        label_raw = o.get("label_raw", o.get("label"))
         ident = hashlib.sha256(json.dumps([o["source"], o["entity_id"], sensor, o["field"], o.get("raw"),
-                                           o.get("label")], ensure_ascii=False).encode()).hexdigest()
+                                           label_raw], ensure_ascii=False).encode()).hexdigest()
         row = {"source": o["source"], "entity_id": o["entity_id"], "sensor_id": sensor,
                "field": o["field"], "regime": o["regime"], "raw": o.get("raw"), "key": o.get("key"),
-               "label": o.get("label"), "status": o.get("status"), "identity_key": ident}
+               "label": o.get("label"), "label_raw": label_raw, "status": o.get("status"),
+               "identity_key": ident}
         path = root / "identity" / _segment(o["source"], "source") / f"{_segment(o['entity_id'], 'entity_id')}.jsonl"
         by_file.setdefault(path, []).append(row)
     added = 0
