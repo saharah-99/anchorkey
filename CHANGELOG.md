@@ -115,6 +115,14 @@ them under a placeholder).
   in the pass report, saves identity confirmations right after each detail request, and writes
   the run manifest as soon as the clock is checked; the conflict log names the capture that
   disagreed.
+- `anchorkey.pipeline.queue` and `anchorkey queue`: the review queue for a local store, one item
+  per identity question (never per row), sorted by rows affected: candidate key pairs and keys
+  the ledger leaves open at some observed time (a verdict is checked at the ends of the observed
+  span and at every verdict boundary inside it), units the rules do not list for a model, values
+  whose 5th-95th percentile lies outside a recorded measurement range, and channel identity
+  changes; channels with no natural key are listed apart. Each item shows its impact and, per
+  box, every channel with the key and a guard answer (pass, mismatch, or unknown, never taken as a
+  pass); the proposal fields are left for the person who verifies the item at the source.
 - `anchorkey.pipeline.checkpoint`: per-sensor `caught_up_to` and per-box probe times, saved
   atomically, refusing to move backwards. Written after the sink, so a crash between the two
   repeats a window instead of losing it.

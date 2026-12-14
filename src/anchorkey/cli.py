@@ -8,6 +8,7 @@ cli.py — the `anchorkey` command. Standard library only (argparse).
     anchorkey labels add LEDGER --source S --action A [--regime R --key K ...] --evidence E
     anchorkey run --source opensensemap --entities BOXES.txt --out DIR [--passes N]
     anchorkey repair --source opensensemap --out DIR (--run RUN_ID | --rebuild)
+    anchorkey queue --source opensensemap --out DIR [--ledger LEDGER] [--as-of TS] [--write FILE]
 
 `validate` exits 0 when every ledger is valid and 1 otherwise, so it can gate a CI job or a
 pre-commit hook. `warnings` lists allowed divergences worth a look and always exits 0 for a valid
@@ -124,6 +125,27 @@ def _cmd_repair(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_queue(args: argparse.Namespace) -> int:
+    """The review queue for a local store: one item per identity question (pipeline.queue)."""
+    from .pipeline import load_source
+    from .pipeline.queue import build_queue
+    from .rules import load_rules
+
+    rules = load_rules(args.rules) if args.rules else load_source(args.source)
+    try:
+        doc = build_queue(rules, args.out, ledger=args.ledger, as_of=args.as_of)
+    except (labels.LedgerError, OSError, ValueError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    text = json.dumps(doc, indent=1, ensure_ascii=False, default=str) + "\n"
+    if args.write:
+        Path(args.write).write_text(text, encoding="utf-8")
+        print(f"{len(doc['items'])} item(s), {len(doc['missing_key'])} missing-key channel(s) -> {args.write}")
+    else:
+        sys.stdout.write(json.dumps(doc, indent=1, ensure_ascii=True, default=str) + "\n")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="anchorkey", description="anchorkey command-line tools")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -184,6 +206,16 @@ def build_parser() -> argparse.ArgumentParser:
                       help="regenerate both logs from bronze and every capture (old files kept)")
     rp.add_argument("--wait", type=float, default=600.0, help="seconds to wait for the store lock")
     rp.set_defaults(func=_cmd_repair)
+
+    qu = sub.add_parser("queue", help="the review queue for a local store")
+    src = qu.add_mutually_exclusive_group(required=True)
+    src.add_argument("--source", help="a bundled rules file, e.g. opensensemap")
+    src.add_argument("--rules", help="path to a rules file")
+    qu.add_argument("--out", required=True, help="the store folder (as given to run)")
+    qu.add_argument("--ledger", help="the label ledger (omit: every key is undecided)")
+    qu.add_argument("--as-of", dest="as_of", help="UTC transaction time (default: the ledger's last line)")
+    qu.add_argument("--write", help="write the queue to this JSON file instead of standard output")
+    qu.set_defaults(func=_cmd_queue)
     return parser
 
 
