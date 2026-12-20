@@ -7,14 +7,17 @@ The review queue as one self-contained HTML page, for the person who decides (D-
 
 Opened from disk, with no server and nothing fetched from the network. The page shows the items
 (sortable, filterable), each box's channels with the guard answer, the ledger's warnings and the
-notes, and per item the fields to decide. It never writes the ledger: it downloads a
+notes, and per item the fields to decide, or a Defer switch with a reason (nothing is recorded; the
+item comes back undecided). It never writes the ledger: it downloads a
 `decisions.json`, which `anchorkey labels record` checks and writes, one batch per item. A unit
 spelling (this typed unit means a unit the part has) is a rules change, exported apart under
 `rules_changes` (D-107): the typed value is never rewritten.
 
 Every value from the store (titles, typed names: free user text) is put on the page as text,
 never as markup, and the queue is embedded as JSON with every "<" written as \u003c, so no title
-can end the script block or open a comment. Work in progress is kept in the browser's local storage for this queue.
+can end the script block or open a comment. Work in progress is kept in the browser's local storage,
+one set per store (the queue's `store_id`): pages opened from disk share one storage, and two stores
+of one source ask the same questions, so a key by source alone mixed their decisions.
 """
 
 from __future__ import annotations
@@ -74,6 +77,8 @@ _PAGE = r"""<!DOCTYPE html>
   .kind { font-size:12px; padding:1px 7px; border-radius:4px; background:#eef1f6; white-space:nowrap; }
   .status { font-size:12px; white-space:nowrap; }
   .status.done { color:var(--pass); } .status.todo { color:var(--muted); } .status.bad { color:var(--mis); }
+  .status.defer { color:var(--unk); }
+  .agent { padding:6px 10px; border-radius:6px; margin:6px 0; font-size:13px; background:#eef1f6; }
   tr.detail > td { background:#fbfcfe; padding:14px 18px 18px; }
   .why { margin:0 0 10px; }
   .box { border:1px solid var(--line); border-radius:8px; background:#fff; margin:10px 0; }
@@ -108,6 +113,7 @@ _PAGE = r"""<!DOCTYPE html>
   <div class="meta" id="meta"></div>
   <div class="summary" id="summary"></div>
   <div id="globalwarn"></div>
+  <div id="orphans"></div>
 </header>
 <main>
   <div class="controls">
@@ -143,7 +149,6 @@ const Q = JSON.parse(document.getElementById("queue").textContent);
 const ACTIONS = ["is_entity", "not_an_entity", "same_as", "distinct_from"];
 const SCOPES = ["key", "title", "box", "box+title", "channel"];
 const GRADES = ["", "High", "Medium", "Low"];
-const STORE = "anchorkey-decisions|" + Q.source + "|" + Q.as_of + "|" + Q.ledger_sha256;
 const TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 // ---- tiny DOM helpers: every value goes in as text, never as markup ----
@@ -161,9 +166,34 @@ const day = s => s ? String(s).slice(0, 10) : "";
 const ts = s => s ? String(s).replace(/\.\d{3}Z$/, "Z") : "";
 
 // ---- decisions: kept per item id, in local storage ----
+// Decisions are kept under the item id, and each also carries its question (kind, keys, unit), so it
+// re-attaches when the id changes: an item's id includes its channels, and a later pull can add one.
+const matchOf = x => JSON.stringify([x.kind, x.keys, x.unit || null]);
+// One saved set per STORE (not per source): two stores of one source ask the same questions, so
+// keyed by source alone a half-made decision on one store's page replaced the other's proposal.
+// Pages opened from disk share one browser storage, so the key must say which store it is.
+const SKEY = "anchorkey-decisions|" + Q.source + "|" + (Q.store_id || "no-store-id");
 let D = {};
-try { D = JSON.parse(localStorage.getItem(STORE) || "{}"); } catch (e) { D = {}; }
-function save() { try { localStorage.setItem(STORE, JSON.stringify(D)); } catch (e) {} updateFooter(); }
+try { D = JSON.parse(localStorage.getItem(SKEY) || "{}"); } catch (e) { D = {}; }
+function save() { try { localStorage.setItem(SKEY, JSON.stringify(D)); } catch (e) {} updateFooter(); }
+let orphans = [];
+function reattach() {
+  // Move each saved decision whose id is not in this queue onto the item asking the same question.
+  const ids = new Set(Q.items.map(it => it.id)), byMatch = {};
+  for (const it of Q.items) byMatch[matchOf(it)] = it;
+  orphans = [];
+  for (const [id, d] of Object.entries(D)) {
+    if (ids.has(id)) continue;
+    const it = d.match && byMatch[matchOf(d.match)];
+    if (it && !D[it.id]) { D[it.id] = d; delete D[id]; }
+    else orphans.push(d.match || {kind: "?", keys: [id]});
+  }
+  const g = document.getElementById("orphans");
+  g.replaceChildren();
+  if (orphans.length) g.append(el("div", {class: "warn"}, orphans.length + " saved decision(s) match no item in this queue " +
+    "(already recorded and no longer asked, or the question changed): " + orphans.map(m => m.kind + " " + m.keys.join("/") + (m.unit ? " " + m.unit : "")).join("; ") +
+    ". They are kept, not lost; check them before recording."));
+}
 
 function seed(it) {
   // A new decision starts from the queue's proposal (filled in step 4), if any.
@@ -173,9 +203,13 @@ function seed(it) {
   return {correction_or_change: p.correction_or_change || "", evidence: p.evidence || "",
           evidence_accessed: p.evidence_accessed || "", evidence_grade: p.evidence_grade || "",
           justification: p.justification || "", lines, _valid_from_hint: p.valid_from || "",
-          unit_spelling: it.kind === "unit_mismatch" ? {part: it.keys[0], spelling: it.unit, means: ""} : null};
+          match: {kind: it.kind, keys: it.keys, unit: it.unit || null}, deferred: null,
+          unit_spelling: it.kind === "unit_mismatch" ? {part: it.keys[0], spelling: it.unit,
+                                                        means: (p.unit_spelling || {}).means || ""} : null};
 }
-function decision(it) { return D[it.id] || (D[it.id] = seed(it)); }
+// Opening an item starts its decision from the proposal and saves it at once, so it survives a
+// reload and counts on the footer without an edit.
+function decision(it) { if (!D[it.id]) { D[it.id] = seed(it); save(); } return D[it.id]; }
 function fromRecord(r) {
   const scope = r.sensor_id ? "channel" : r.entity_id ? (r.label ? "box+title" : "box") : r.label ? "title" : "key";
   return {action: r.action || "is_entity", key: r.key || "", canonical: r.canonical || "", other: r.other || "",
@@ -189,9 +223,11 @@ function newLine(it, over) {
 
 // ---- validation, mirroring what the ledger will check first ----
 const spells = d => !!(d.unit_spelling && d.unit_spelling.means);
-const hasDecision = d => !!d && (d.lines.length > 0 || spells(d));
+const isDeferred = d => !!(d && d.deferred);
+const hasDecision = d => !!d && !isDeferred(d) && (d.lines.length > 0 || spells(d));
 function problems(it, d) {
   const out = [];
+  if (isDeferred(d)) return d.deferred.reason.trim() ? out : ["say why it is deferred"];
   if (!hasDecision(d)) return out;
   if (!d.evidence.trim()) out.push("evidence URL is required");
   if (d.lines.length && !d.correction_or_change) out.push("say CORRECTION or CHANGE");
@@ -214,6 +250,7 @@ function problems(it, d) {
 }
 function status(it) {
   const d = D[it.id];
+  if (isDeferred(d)) return problems(it, d).length ? ["bad", "deferred, no reason"] : ["defer", "deferred"];
   if (!hasDecision(d)) return ["todo", "undecided"];
   const what = [d.lines.length ? d.lines.length + " line(s)" : null, spells(d) ? "unit spelling" : null].filter(Boolean).join(" + ");
   return problems(it, d).length ? ["bad", "incomplete"] : ["done", what];
@@ -261,7 +298,9 @@ function draw() {
   const tb = document.getElementById("tbody"); tb.replaceChildren();
   for (const it of rows) {
     const [cls, txt] = status(it);
-    tb.append(el("tr", {class: "item", onclick: () => { open.has(it.id) ? open.delete(it.id) : open.add(it.id); draw(); }},
+    tb.append(el("tr", {class: "item", onclick: () => {
+        if (open.has(it.id)) open.delete(it.id); else { open.add(it.id); decision(it); }   // status right on this draw
+        draw(); }},
       el("td", {class: "num"}, it.impact.rows.toLocaleString()), el("td", {}, el("span", {class: "kind"}, it.kind)),
       el("td", {}, it.keys.join(" ↔ ")), el("td", {}, it.unit || ""), el("td", {class: "num"}, it.impact.boxes),
       el("td", {class: "num"}, it.impact.channels), el("td", {}, day(it.impact.first_seen)), el("td", {}, day(it.impact.last_seen)),
@@ -278,6 +317,9 @@ function detail(it) {
   if (it.change) wrap.append(el("p", {class: "muted"}, "Old identity last confirmed ", ts(it.change.last_confirmed_old) || "unknown",
     "; new identity first seen ", ts(it.change.first_seen_new) || "unknown", ". Readings in between keep the old identity, flagged."));
   for (const w of it.warnings || []) wrap.append(el("div", {class: "warn"}, "Ledger warning: " + w));
+  const pr = it.proposal || {};
+  if (pr.no_primary_source) wrap.append(el("div", {class: "agent"}, "Step 4: no primary source found. " + (pr.justification || "")));
+  else if (pr.justification) wrap.append(el("div", {class: "agent"}, "Step 4 proposal (" + (pr.evidence_grade || "no grade") + "): " + pr.justification));
   const imp = it.impact;
   wrap.append(el("p", {class: "muted"}, "Spellings: " + (imp.spellings.join(", ") || "—") + " · titles: " + (imp.titles.join(", ") || "—") +
     " · units: " + (imp.units.join(", ") || "—")));
@@ -308,6 +350,20 @@ function form(it) {
   const d = decision(it);
   const fs = el("fieldset", {onclick: e => e.stopPropagation()}, el("legend", {}, "Your decision"));
   const sel = (opts, cur) => { const s = el("select", {}); for (const o of opts) s.append(el("option", {value: o}, o || "—")); s.value = cur || ""; return s; };
+  const deferBox = el("input", {type: "checkbox"});
+  deferBox.checked = isDeferred(d);
+  deferBox.addEventListener("change", () => {
+    d.deferred = deferBox.checked ? {reason: (d.deferred_reason_draft || ""), at: new Date().toISOString().slice(0, 10)} : null;
+    save(); draw(); });
+  const deferRow = el("div", {class: "line"}, el("label", {}, deferBox, " Defer: not deciding this one now. It records nothing in the ledger, ",
+    "the proposal below stays but is not used, and the item comes back undecided in the next queue."));
+  if (isDeferred(d)) {
+    const reason = el("input", {placeholder: "why (e.g. no primary source found)", style: "width:100%"});
+    reason.value = d.deferred.reason;
+    reason.addEventListener("input", () => { d.deferred.reason = reason.value; d.deferred_reason_draft = reason.value; save(); refreshErrors(); });
+    deferRow.append(field("Reason (required)", reason));
+  }
+  fs.append(deferRow);
   fs.append(el("div", {class: "grid"},
     field("Correction or change", bind(sel(["", "CORRECTION", "CHANGE"], d.correction_or_change), d, "correction_or_change")),
     field("Evidence URL (manufacturer first)", bind(el("input", {type: "url", placeholder: "https://"}), d, "evidence")),
@@ -395,9 +451,11 @@ function record(l, d) {
 }
 function decided() { return Q.items.filter(it => hasDecision(D[it.id])); }
 function updateFooter() {
-  const ds = decided(), bad = ds.filter(it => problems(it, D[it.id]).length);
-  document.getElementById("decided").textContent = ds.length + " item(s) decided" + (bad.length ? ", " + bad.length + " incomplete" : "");
-  document.getElementById("download").disabled = !ds.length || bad.length > 0;
+  const ds = decided(), df = Q.items.filter(it => isDeferred(D[it.id]));
+  const bad = ds.concat(df).filter(it => problems(it, D[it.id]).length);
+  document.getElementById("decided").textContent = ds.length + " item(s) decided, " + df.length + " deferred" +
+    (bad.length ? ", " + bad.length + " incomplete" : "");
+  document.getElementById("download").disabled = !(ds.length + df.length) || bad.length > 0;
 }
 document.getElementById("download").addEventListener("click", () => {
   const items = decided().filter(it => D[it.id].lines.length).map(it => { const d = D[it.id]; return {item: it.id, kind: it.kind, keys: it.keys,
@@ -407,8 +465,12 @@ document.getElementById("download").addEventListener("click", () => {
     return {item: it.id, change: "unit_spelling", field: "unit", part: u.part, spelling: u.spelling, means: u.means,
             evidence: d.evidence.trim(), evidence_grade: d.evidence_grade || null, evidence_accessed: d.evidence_accessed || null,
             justification: d.justification.trim()}; });
+  const deferred = Q.items.filter(it => isDeferred(D[it.id])).map(it => ({item: it.id, kind: it.kind, keys: it.keys,
+    unit: it.unit || null, reason: D[it.id].deferred.reason.trim(), deferred_on: D[it.id].deferred.at}));
+  for (const x of items) x.unit = Q.items.find(it => it.id === x.item).unit || null;
+  for (const x of rules_changes) x.unit = x.spelling;
   const out = {format: FORMAT, source: Q.source, queue_as_of: Q.as_of, ledger_sha256: Q.ledger_sha256,
-               written_at: new Date().toISOString(), items, rules_changes};
+               written_at: new Date().toISOString(), items, rules_changes, deferred};
   const a = el("a", {href: URL.createObjectURL(new Blob([JSON.stringify(out, null, 1) + "\n"], {type: "application/json"})),
                      download: "decisions-" + Q.source + ".json"});
   document.body.append(a); a.click(); a.remove();
@@ -418,23 +480,31 @@ document.getElementById("load").addEventListener("change", e => {
   f.text().then(text => {
     const doc = JSON.parse(text);
     if (doc.format !== FORMAT || doc.source !== Q.source) { alert("Not a decisions file for this source."); return; }
+    const blank = (x, extra) => Object.assign({correction_or_change: "", evidence: "", evidence_accessed: "", evidence_grade: "",
+      justification: "", lines: [], unit_spelling: null, deferred: null,
+      match: {kind: x.kind, keys: x.keys, unit: x.unit || null}}, extra);
     for (const x of doc.items) {
       const ev = (x.lines[0] || {}).evidence || "", gr = (x.lines[0] || {}).evidence_grade || "";
-      D[x.item] = {correction_or_change: x.correction_or_change || "", evidence: ev, evidence_accessed: x.evidence_accessed || "",
-                   evidence_grade: gr, justification: x.justification || "", lines: x.lines.map(fromRecord), unit_spelling: null};
+      D[x.item] = blank(x, {correction_or_change: x.correction_or_change || "", evidence: ev, evidence_accessed: x.evidence_accessed || "",
+                            evidence_grade: gr, justification: x.justification || "", lines: x.lines.map(fromRecord)});
     }
     for (const r of doc.rules_changes || []) {
-      const d = D[r.item] || (D[r.item] = {correction_or_change: "", evidence: r.evidence || "", evidence_accessed: r.evidence_accessed || "",
-                                           evidence_grade: r.evidence_grade || "", justification: r.justification || "", lines: []});
+      const d = D[r.item] || (D[r.item] = blank({kind: "unit_mismatch", keys: [r.part], unit: r.spelling},
+        {evidence: r.evidence || "", evidence_accessed: r.evidence_accessed || "", evidence_grade: r.evidence_grade || "",
+         justification: r.justification || ""}));
       d.unit_spelling = {part: r.part, spelling: r.spelling, means: r.means};
     }
-    save(); draw();
+    for (const x of doc.deferred || []) {
+      const d = D[x.item] || (D[x.item] = blank(x, {}));
+      d.deferred = {reason: x.reason || "", at: x.deferred_on || ""};
+    }
+    reattach(); save(); draw();
   });
 });
 document.getElementById("clear").addEventListener("click", () => {
   if (confirm("Clear every decision you entered on this page? Downloaded files are not affected.")) { D = {}; save(); draw(); }
 });
-draw(); updateFooter();
+reattach(); save(); draw(); updateFooter();
 </script>
 </body>
 </html>

@@ -36,7 +36,7 @@ from ..manifest import Attempt, Recorder, clock_verdict
 from ..rules import Rules
 from .adapter import redact
 
-__all__ = ["HttpTransport", "ClockUnresolved", "http_offset", "ntp_offset"]
+__all__ = ["HttpTransport", "ClockUnresolved", "check_clock", "http_offset", "ntp_offset"]
 
 SECOND_SERVER = "https://www.google.com"   # agreed with NTP within 1 s when measured (github.com did not)
 NTP_SERVER = ("time.windows.com", 123)
@@ -83,6 +83,40 @@ def ntp_offset(server: tuple[str, int] = NTP_SERVER) -> float | None:
     return secs - 2_208_988_800 + frac / 2**32 - (sent + done) / 2
 
 
+def check_clock(url: str, user_agent: str) -> dict:
+    """The workspace clock rule, as a record: compare the local clock with `url`'s Date header; within
+    2 minutes the local clock stands; beyond that ask an independent server, and if the two disagree
+    an NTP server; no two agreeing means clock_unresolved (offset None). Offsets are SERVER MINUS
+    LOCAL. The unrounded offset to apply is in the record's "_offset" (not stored)."""
+    r = lambda x: None if x is None else round(x, 1)
+    a = http_offset(url, user_agent)
+    b = utc = None
+    if a is None:
+        verdict, offset = "clock_unresolved", None          # the source gave no time to check
+    else:
+        verdict, offset = clock_verdict(a)
+        if verdict == "needs_second_server":
+            b = http_offset(SECOND_SERVER, user_agent)
+            if b is None:
+                # The second server is unreachable: NTP can still stand in for it, but two
+                # sources must still agree (clock_verdict decides with what it is given).
+                utc = ntp_offset()
+                verdict, offset = clock_verdict(a, utc)
+            else:
+                verdict, offset = clock_verdict(a, b)
+                if verdict == "needs_utc_source":
+                    utc = ntp_offset()
+                    verdict, offset = clock_verdict(a, b, utc)
+        if offset is None:
+            verdict = "clock_unresolved"
+    # Offsets here are SERVER MINUS LOCAL; per-request clock_skew_seconds in captures.jsonl are
+    # LOCAL MINUS SERVER (MANIFEST-SPEC). The record says so, so nobody adds them up wrongly.
+    return {"verdict": verdict, "offset_seconds": r(offset), "source_offset": r(a),
+            "second_server": SECOND_SERVER, "second_server_offset": r(b),
+            "utc_source": f"ntp://{NTP_SERVER[0]}", "utc_offset": r(utc),
+            "convention": "server minus local, seconds", "_offset": offset}
+
+
 class HttpTransport:
     def __init__(self, rules: Rules, capture_root: str | Path, *, user_agent: str | None = None,
                  tool: dict | None = None):
@@ -103,38 +137,14 @@ class HttpTransport:
 
     # -- the clock ------------------------------------------------------------ #
     def _establish_clock(self) -> None:
-        r = lambda x: None if x is None else round(x, 1)
-        a = http_offset(self.rules.base_url + "/", self.ua)
-        b = utc = None
-        if a is None:
-            verdict, offset = "clock_unresolved", None          # the source gave no time to check
-        else:
-            verdict, offset = clock_verdict(a)
-            if verdict == "needs_second_server":
-                b = http_offset(SECOND_SERVER, self.ua)
-                if b is None:
-                    # The second server is unreachable: NTP can still stand in for it, but two
-                    # sources must still agree (clock_verdict decides with what it is given).
-                    utc = ntp_offset()
-                    verdict, offset = clock_verdict(a, utc)
-                else:
-                    verdict, offset = clock_verdict(a, b)
-                    if verdict == "needs_utc_source":
-                        utc = ntp_offset()
-                        verdict, offset = clock_verdict(a, b, utc)
-            if offset is None:
-                verdict = "clock_unresolved"
-        # Offsets here are SERVER MINUS LOCAL; per-request clock_skew_seconds in captures.jsonl are
-        # LOCAL MINUS SERVER (MANIFEST-SPEC). The record says so, so nobody adds them up wrongly.
-        self.clock = {"verdict": verdict, "offset_seconds": r(offset), "source_offset": r(a),
-                      "second_server": SECOND_SERVER, "second_server_offset": r(b),
-                      "utc_source": f"ntp://{NTP_SERVER[0]}", "utc_offset": r(utc),
-                      "convention": "server minus local, seconds"}
+        clock = check_clock(self.rules.base_url + "/", self.ua)
+        self._raw_offset = clock.pop("_offset")
+        self.clock = clock
         self.rec.extra["clock_check"] = self.clock             # recorded before any refusal
         self.rec.checkpoint()          # on disk now: a pass that crashes keeps its clock verdict
-        if offset is None:
+        if self.clock["offset_seconds"] is None:
             raise ClockUnresolved(f"clock_unresolved: {self.clock}")
-        self._offset = offset
+        self._offset = self._raw_offset
 
     def now(self) -> dt.datetime:
         """Current time on the trusted clock (see the module docstring)."""

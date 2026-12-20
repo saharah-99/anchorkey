@@ -217,3 +217,38 @@ def test_cli_writes_the_page(tmp_path, capsys):
     assert main(["queue", "--source", "opensensemap", "--out", str(tmp_path), "--html", str(page)]) == 0
     assert "queue.html" in capsys.readouterr().out
     assert _embedded(page.read_text("utf-8"))["items"][0]["kind"] == "no_verdict"
+
+
+def test_two_stores_of_one_source_keep_their_page_work_apart(tmp_path):
+    # Found on the kept store's page: a half-made decision saved by the step 0 page (same source,
+    # same questions) replaced the kept page's proposal and disabled its download. Pages opened from
+    # disk share one browser storage, so the saved set is keyed by store, never by source alone.
+    from anchorkey.pipeline.queue import store_id
+    from anchorkey.pipeline.queue_html import render
+    a, b = tmp_path / "step0", tmp_path / "kept"
+    for root in (a, b):
+        channel(root, "b1", "s1", "HDC1080", "%", "Feuchte")
+    qa, qb = build_queue(RULES, a), build_queue(RULES, b)
+    assert [i["keys"] for i in qa["items"]] == [i["keys"] for i in qb["items"]]     # the same questions
+    assert qa["store_id"] == store_id(a) != qb["store_id"] == store_id(b)
+    assert build_queue(RULES, a)["store_id"] == qa["store_id"]                      # stable across rebuilds
+    assert store_id(tmp_path / "step0" / ".." / "step0") == qa["store_id"]           # one folder, one id
+    page = render(qa)
+    assert str(a) not in page and json.dumps(str(a))[1:-1] not in page               # the path stays off the page
+    assert 'Q.source + "|" + (Q.store_id' in page
+    assert 'localStorage.getItem(SKEY) || "{}"' in page                              # no fallback to another key
+
+
+def test_step_4_proposals_prefill_items_by_kind_keys_and_unit(tmp_path):
+    channel(tmp_path, "b1", "s1", "HDC1080", "%", "Feuchte")
+    channel(tmp_path, "b1", "s2", "HDC1080", "µg/m³", "PM10")
+    props = {"format": "anchorkey-proposals/1", "items": [
+        {"kind": "no_verdict", "keys": ["hdc1080"], "proposal": {"evidence": EV, "evidence_grade": "High",
+                                                                 "lines": [{"action": "is_entity", "key": "hdc1080"}]}},
+        {"kind": "unit_mismatch", "keys": ["hdc1080"], "unit": "μg/m3", "proposal": {"justification": "x"}},
+        {"kind": "no_verdict", "keys": ["nothing"], "proposal": {}}]}
+    doc = build_queue(RULES, tmp_path, proposals=props)
+    [nv] = items(doc, "no_verdict")
+    assert nv["proposal"]["evidence_grade"] == "High" and nv["proposal"]["verdict"] is None
+    assert items(doc, "unit_mismatch")[0]["proposal"]["justification"] == "x"
+    assert doc["unmatched_proposals"] == [props["items"][2]]

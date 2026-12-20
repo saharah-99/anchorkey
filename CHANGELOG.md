@@ -129,6 +129,19 @@ them under a placeholder).
   and never writes the ledger. Store values (free user text) are shown as text, never as markup.
   On a unit item the page also takes a unit spelling (this typed unit means a unit the part has),
   exported apart under `rules_changes`: a rules change, never a rewrite of the typed value.
+  `anchorkey queue --proposals FILE` pre-fills items from prepared proposals
+  (`anchorkey-proposals/1`), matched by kind, keys and unit; unmatched ones are reported.
+  On the page, any item can be deferred with a reason (nothing is recorded; it comes back
+  undecided), and saved decisions re-attach to their question by kind, keys and unit when a later
+  pull changes an item's id; ones that match no item are shown, not dropped. Work in progress is
+  kept per store (the queue's `store_id`, a hash of the store folder), so two stores of one source,
+  which ask the same questions, never mix their decisions; opening an item saves it at once.
+- `anchorkey labels record DECISIONS --ledger L --source S [--recorded-at TS] [--dry-run]`: records
+  the page's decisions, each item as one batch (all or nothing); an item the ledger refuses is
+  reported with the ledger's message and nothing is written for it. The justification, CORRECTION
+  or CHANGE and evidence date go into each line's note. Deferred items record nothing; unit
+  spellings are printed as the exact rules-file edit, never written. `recorded_at` comes from a
+  clock checked against the source (refused if unresolved, unless given).
 - `anchorkey.pipeline.checkpoint`: per-sensor `caught_up_to` and per-box probe times, saved
   atomically, refusing to move backwards. Written after the sink, so a crash between the two
   repeats a window instead of losing it.
@@ -155,6 +168,8 @@ them under a placeholder).
 - Packaging metadata uses an SPDX licence expression (`Apache-2.0`) and ships `LICENSE` and `NOTICE`.
 
 ### Fixed
+- The command line no longer stops halfway when the console cannot print a character (for
+  example `μ` on a Windows cp1252 console); such characters are escaped.
 - `pipeline.noise.deadband`: NaN and infinite values are not numbers to compare. A leading NaN used
   to become the reference value, after which every reading was dropped.
 - `anchorkey run`, after an independent review: a late-data re-check or sweep whose fetch fails is no

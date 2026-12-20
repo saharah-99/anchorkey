@@ -5,6 +5,7 @@ cli.py — the `anchorkey` command. Standard library only (argparse).
 
     anchorkey labels validate LEDGER [LEDGER ...]
     anchorkey labels warnings LEDGER [--as-of TS]
+    anchorkey labels record DECISIONS.json --ledger LEDGER --source S [--recorded-at TS] [--dry-run]
     anchorkey labels add LEDGER --source S --action A [--regime R --key K ...] --evidence E
     anchorkey run --source opensensemap --entities BOXES.txt --out DIR [--passes N]
     anchorkey repair --source opensensemap --out DIR (--run RUN_ID | --rebuild)
@@ -58,6 +59,49 @@ def _cmd_warnings(args: argparse.Namespace) -> int:
     for w in found:
         print(f"  {w}")
     return 0
+
+
+def _cmd_record(args: argparse.Namespace) -> int:
+    """Record the queue page's decisions: one batch per item; rules edits printed, never written."""
+    import datetime as dt
+    from .pipeline import load_source
+    from .pipeline.decisions import record
+    from .rules import load_rules
+
+    rules = load_rules(args.rules) if args.rules else load_source(args.source)
+    when = args.recorded_at
+    if when is None:
+        # recorded_at must come from a checked clock (workspace rule): ask the source's server.
+        from .pipeline.transport import check_clock
+        clock = check_clock(rules.base_url + "/", "anchorkey (labels record)")
+        offset = clock.pop("_offset")
+        if offset is None:
+            print(f"REFUSED: the clock could not be checked ({clock['verdict']}); pass --recorded-at "
+                  "with a UTC time you trust", file=sys.stderr)
+            return 2
+        now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=offset)
+        when = now.replace(microsecond=0)
+        print(f"clock {clock['verdict']} (server minus local {clock['offset_seconds']} s); "
+              f"recorded_at {when.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+    try:
+        result = record(args.decisions, args.ledger, rules, recorded_at=when, dry_run=args.dry_run)
+    except (ValueError, OSError, labels.LedgerError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    tag = "would record" if args.dry_run else "recorded"
+    for r in result["recorded"]:
+        print(f"{tag} {r['kind']} {'/'.join(r['keys'])}: seq {r['seqs'][0]}-{r['seqs'][-1]} (batch {r['batch']})")
+    for r in result["refused"]:
+        print(f"REFUSED {r['kind']} {'/'.join(r['keys'])}: nothing written for it", file=sys.stderr)
+        for p in r["problems"]:
+            print(f"  {p}", file=sys.stderr)
+    for d in result["deferred"]:
+        print(f"deferred {d['kind']} {'/'.join(d['keys'] or [])}: {d['reason']}")
+    for e in result["rules_edits"]:
+        print(f"RULES EDIT (apply by hand, then rebuild silver in full): {e}")
+    print(f"{len(result['recorded'])} item(s) {tag}, {len(result['refused'])} refused, "
+          f"{len(result['deferred'])} deferred, {len(result['rules_edits'])} rules edit(s)")
+    return 1 if result["refused"] else 0
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
@@ -133,7 +177,7 @@ def _cmd_queue(args: argparse.Namespace) -> int:
 
     rules = load_rules(args.rules) if args.rules else load_source(args.source)
     try:
-        doc = build_queue(rules, args.out, ledger=args.ledger, as_of=args.as_of)
+        doc = build_queue(rules, args.out, ledger=args.ledger, as_of=args.as_of, proposals=args.proposals)
     except (labels.LedgerError, OSError, ValueError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 1
@@ -142,6 +186,8 @@ def _cmd_queue(args: argparse.Namespace) -> int:
         from .pipeline.queue_html import render
         Path(args.html).write_text(render(doc), encoding="utf-8")
         print(f"{len(doc['items'])} item(s) -> {args.html} (open it in a browser; it downloads decisions.json)")
+        if doc["unmatched_proposals"]:
+            print(f"WARNING: {len(doc['unmatched_proposals'])} proposal(s) match no item", file=sys.stderr)
     if args.write:
         Path(args.write).write_text(text, encoding="utf-8")
         print(f"{len(doc['items'])} item(s), {len(doc['missing_key'])} missing-key channel(s) -> {args.write}")
@@ -185,6 +231,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="UTC transaction time (default: now from the local clock)")
     a.set_defaults(func=_cmd_add)
 
+    rc = lab_sub.add_parser("record", help="record the review page's decisions.json, one batch per item")
+    rc.add_argument("decisions", metavar="DECISIONS", help="the decisions.json the queue page downloaded")
+    rc.add_argument("--ledger", required=True, help="the ledger file (created if missing)")
+    rsrc = rc.add_mutually_exclusive_group(required=True)
+    rsrc.add_argument("--source", help="a bundled rules file, e.g. opensensemap")
+    rsrc.add_argument("--rules", help="path to a rules file")
+    rc.add_argument("--recorded-at", dest="recorded_at",
+                    help="UTC transaction time (default: now, from a clock checked against the source)")
+    rc.add_argument("--dry-run", action="store_true", help="check everything; write nothing")
+    rc.set_defaults(func=_cmd_record)
+
     w = lab_sub.add_parser("warnings", help="allowed divergences worth a look (never errors)")
     w.add_argument("ledger", metavar="LEDGER")
     w.add_argument("--as-of", dest="as_of", help="UTC transaction time (default: the whole ledger)")
@@ -220,11 +277,19 @@ def build_parser() -> argparse.ArgumentParser:
     qu.add_argument("--as-of", dest="as_of", help="UTC transaction time (default: the ledger's last line)")
     qu.add_argument("--write", help="write the queue to this JSON file instead of standard output")
     qu.add_argument("--html", help="write the queue as a page to read and decide on (no server needed)")
+    qu.add_argument("--proposals", help="step 4's proposals (anchorkey-proposals/1) to pre-fill the items")
     qu.set_defaults(func=_cmd_queue)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Units and titles are not ASCII (μg/m³, Lautstärke). A console whose code page cannot show a
+    # character (Windows cp1252) must not stop the command halfway: escape what it cannot print.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
     args = build_parser().parse_args(argv)
     return args.func(args)
 

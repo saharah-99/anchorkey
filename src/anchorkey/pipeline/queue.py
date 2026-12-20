@@ -43,6 +43,7 @@ import datetime as dt
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 
 from ..candidates import CandidateIndex, split_decided
@@ -50,7 +51,7 @@ from ..labels import Ledger, load as load_ledger, warnings as ledger_warnings
 from ..rules import Rules
 from . import store
 
-__all__ = ["build_queue", "KINDS"]
+__all__ = ["build_queue", "KINDS", "PROPOSALS_FORMAT"]
 
 KINDS = ("candidate_pair", "no_verdict", "unit_mismatch", "value_range", "identity_change")
 MODEL, UNIT = "sensor_model", "unit"
@@ -211,10 +212,35 @@ def _boxes(chans: list[dict], parts: list[str], units: dict, by_box: dict) -> li
     return out
 
 
+PROPOSALS_FORMAT = "anchorkey-proposals/1"
+
+
+def store_id(root: str | Path) -> str:
+    """Which store a queue was built from: a hash of the store's resolved folder (the path itself
+    stays off the page). The queue page keeps work in progress per store, so decisions made on one
+    store's page never load into another's (two stores of one source ask the same questions)."""
+    path = os.path.normcase(str(Path(root).resolve()))
+    return hashlib.sha256(path.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_proposals(proposals) -> list[dict]:
+    """Step 4's proposals: {"format": PROPOSALS_FORMAT, "items": [{"kind", "keys", ["unit"],
+    "proposal": {...}}]}. Matched to items by kind, keys and unit (not by item id, so a proposal
+    survives new channels joining an item)."""
+    if proposals is None:
+        return []
+    doc = proposals if isinstance(proposals, dict) else json.loads(Path(proposals).read_text(encoding="utf-8"))
+    if doc.get("format") != PROPOSALS_FORMAT:
+        raise ValueError(f"proposals file format must be {PROPOSALS_FORMAT!r}, got {doc.get('format')!r}")
+    return doc.get("items", [])
+
+
 def build_queue(rules: Rules, root: str | Path, *, ledger: Ledger | str | Path | None = None,
-                as_of: str | dt.datetime | None = None) -> dict:
-    """The review queue for the store at `root`, as a JSON-ready document."""
+                as_of: str | dt.datetime | None = None, proposals=None) -> dict:
+    """The review queue for the store at `root`, as a JSON-ready document. `proposals` (a file
+    path or a loaded document) pre-fills items' proposal fields; unmatched ones are listed."""
     root = Path(root)
+    props = _load_proposals(proposals)
     if ledger is not None and not isinstance(ledger, Ledger):
         ledger = load_ledger(ledger)
     if ledger is not None and as_of is None:
@@ -331,13 +357,21 @@ def build_queue(rules: Rules, root: str | Path, *, ledger: Ledger | str | Path |
         ident = [it["kind"], it["keys"], it.get("unit"),
                  sorted((b["entity_id"], ch["sensor_id"]) for b in it["boxes"] for ch in b["channels"])]
         it["id"] = hashlib.sha256(json.dumps(ident, ensure_ascii=False).encode()).hexdigest()[:12]
+    used = set()
+    for it in items:
+        for i, pr in enumerate(props):
+            if (pr.get("kind"), list(pr.get("keys", [])), pr.get("unit")) == (it["kind"], it["keys"], it.get("unit")):
+                it["proposal"] = {**it["proposal"], **pr.get("proposal", {})}
+                used.add(i)
+    unmatched = [pr for i, pr in enumerate(props) if i not in used]
     warns = ledger_warnings(ledger, as_of=as_of) if ledger is not None else []
     for it in items:
         it["warnings"] = [w for w in warns if any(repr(k) in w for k in it["keys"])]
     missing = [{"entity_id": c["entity_id"], "sensor_id": c["sensor_id"], "typed": c["model"], "title": c["title"],
                 "unit": c["unit"], "rows": c["rows"]} for c in chans if c["model_key"] is None]
-    return {"source": rules.source_id, "as_of": _fmt(as_of) if isinstance(as_of, dt.datetime) else as_of,
+    return {"source": rules.source_id, "store_id": store_id(root),
+            "as_of": _fmt(as_of) if isinstance(as_of, dt.datetime) else as_of,
             "ledger_sha256": ledger.sha256(as_of) if ledger is not None else None,
-            "channels": len(chans), "items": items, "ledger_warnings": warns,
+            "channels": len(chans), "items": items, "ledger_warnings": warns, "unmatched_proposals": unmatched,
             "missing_key": sorted(missing, key=lambda m: (-m["rows"], m["entity_id"], m["sensor_id"])),
             "value_range": {k: sum(1 for c in chans if c["value_range"] == k) for k in ("fit", "misfit", "unknown")}}
