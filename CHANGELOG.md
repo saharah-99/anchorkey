@@ -88,7 +88,8 @@ them under a placeholder).
   range limits whose readings are counted and flagged. `anchorkey.pipeline.cadence` (`next_interval`,
   `replay`) and `anchorkey.pipeline.noise` (`deadband`, `bounds_for_sensors`) implement them. The
   bundled openSenseMap rules poll hourly (every 6 hours once silent for an hour) and carry deadband
-  bounds from the HDC1080, AM2302 (DHT22), BME280 and SDS011 datasheets.
+  bounds from the HDC1080, AM2302 (DHT22), BME280 and SDS011 datasheets. Two typed units are read
+  as the unit the part has: `%RF` on a BME280 (relative humidity) and `µg/cm³` on an SDS011 (`µg/m³`).
 
 - `anchorkey.pipeline.sink`: a local JSON Lines store, one file per sensor per UTC day. A reading's
   key comes from the data alone (source, entity, sensor, time), so writing the same readings again,

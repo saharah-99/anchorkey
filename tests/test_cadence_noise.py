@@ -221,6 +221,23 @@ def test_bundled_opensensemap_rules_carry_the_agreed_settings():
     assert all(b.source for b in r.noise_bounds)
 
 
+@pytest.mark.parametrize("model, typed, meant, limit", [
+    ("SDS011", "µg/cm³", "µg/m³", 999.9),
+    ("BME280", "%RF", "%", 100),
+])
+def test_bundled_rules_read_two_mistyped_units_as_the_units_the_part_has(model, typed, meant, limit):
+    r = load_source("opensensemap")
+    body = json.dumps({"_id": "b1", "sensors": [
+        {"_id": "typed", "sensorType": model, "unit": typed},
+        {"_id": "meant", "sensorType": model, "unit": meant},
+        {"_id": "other", "sensorType": "HDC1080", "unit": typed}]}).encode()
+    got = bounds_for_sensors(r, extract(body, r).observations)
+    assert set(got) == {("b1", "typed"), ("b1", "meant")}        # only on the part it was decided for
+    assert got[("b1", "typed")] == got[("b1", "meant")]
+    stuck = deadband([{"value": limit}] * 3, got[("b1", "typed")])
+    assert stuck.at_range_limit == 3 and len(stuck.kept) == 1    # a channel stuck at the top is flagged
+
+
 # --------------------------------------------------------------------------- #
 # The Paper 3 analysis and the package agree (held capture only).
 # --------------------------------------------------------------------------- #
