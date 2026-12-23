@@ -158,9 +158,16 @@ them under a placeholder).
   logged to `late_arrivals.jsonl`. New optional `[requests]` rules table (URL templates, chunk size, pacing).
   The run's schedule is `pipeline.cadence` itself, so it polls exactly when `replay` says.
 
+- `anchorkey silver` (`anchorkey.pipeline.silver`): a local store's readings resolved to anchors, each
+  at its own time: reading, then the identity in force, then the verdict in force, then the deadband.
+  Every row points back to its bronze row, its two captures and its ledger line. A build rebuilds
+  only what changed (found by log position, never by time) and leaves exactly the bytes a full build
+  would; `--replay N --to DIR` makes any past build again from its manifest, or refuses and names the
+  input that changed. `value` is always a JSON number where the reading is one.
 - `benchmarks/` (not part of the package; `pip install -e ".[bench]"`): `run_bench.py` runs any
   `anchorkey` command unchanged and writes `run_metrics.json` beside the store: stage timings, sampled
-  peak memory, CPU and DuckDB spill, bytes on disk, and placeholders for the invariant checks.
+  peak memory, CPU and DuckDB spill, and bytes on disk. `--check-silver` replays a silver build and
+  fills the invariants it can answer for.
   `monitor.py` also opens a DuckDB connection with memory, thread and spill limits and a JSON profile.
   What was not measured is `null`, never 0.
 - See the data in SQL: `examples/duckdb_join.py` and `examples/sql/what_was_measured.sql` join what

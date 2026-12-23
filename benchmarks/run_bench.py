@@ -20,9 +20,18 @@ WHAT THE STAGES MEAN
   bronze_normalize  parse, redact, write readings, append the change index and late arrivals
   spine_update      identity observations and the identity timeline. Only a box-detail request brings
                     these, so an ordinary hourly pass has none and the stage reads "not_run".
-  silver_write      not built yet: "not_run"
+  silver_write      one `anchorkey silver` build or replay, waiting for the store lock included
 rows_processed counts readings (identity observations for spine_update) handed to the store,
-duplicates included. Time outside the stages is the clock check, checkpoints, and sleep between passes.
+duplicates included; for silver_write, the rows built.
+
+INVARIANTS (--check-silver, after a `silver` build; null when not checked)
+  idempotency_hash_match       the build made again from its manifest gives the same bytes
+  overlapping_valid_intervals  pairs of live verdicts on one target with overlapping valid time
+  quarantine_count             silver rows with no verdict (unresolved or missing_key)
+The other three stay null. Nothing here is matched automatically, transaction time is one
+non-decreasing column the ledger refuses to load out of order, and a gap in valid time is an
+unresolved row, already in quarantine_count.
+ Time outside the stages is the clock check, checkpoints, and sleep between passes.
 """
 
 from __future__ import annotations
@@ -31,7 +40,10 @@ import argparse
 import contextlib
 import datetime as dt
 import functools
+import hashlib
+import json
 import sys
+import tempfile
 from pathlib import Path
 
 try:
@@ -39,8 +51,9 @@ try:
 except ImportError:                                # run as a script
     from monitor import BenchRun, DuckConfig
 
-from anchorkey import cli
-from anchorkey.pipeline import run, store, transport
+from anchorkey import cli, labels
+from anchorkey.pipeline import load_source, run, silver, store, transport
+from anchorkey.rules import load_rules
 
 
 def _log_stage(path, *_):
@@ -59,6 +72,8 @@ PROBES = [
     (store, "identities", "spine_update"),
     (store, "identity_lines", "spine_update"),
     (store, "confirm", "spine_update"),
+    (silver, "build", "silver_write"),
+    (silver, "replay", "silver_write"),
 ]
 
 
@@ -74,6 +89,8 @@ def _wrap(b: BenchRun, name: str, fn, stage):
             b.stages["raw_ingest"].add_rows(len(args[1]))
         elif name == "write_identity":             # (root, observations)
             s.add_rows(len(args[1]))
+        elif name in ("build", "replay"):
+            s.add_rows(out["rows_built"])
         return out
     return timed
 
@@ -101,6 +118,36 @@ def readback(b: BenchRun, root: Path) -> tuple[int, int]:
     return rows, keys
 
 
+def _digest(base: Path) -> str:
+    """One hash over silver's rows and saved states: names and bytes."""
+    h = hashlib.sha256()
+    for kind in ("readings", "state"):
+        for f in sorted((base / kind).rglob("*")):
+            if f.is_file():
+                h.update(f"{f.relative_to(base).as_posix()}\0{f.stat().st_size}\0".encode())
+                h.update(f.read_bytes())
+    return h.hexdigest()
+
+
+def check_silver(b: BenchRun, args: argparse.Namespace) -> None:
+    """Fill the invariants a silver build can answer for."""
+    root = Path(args.out)
+    rules = load_rules(args.rules) if args.rules else load_source(args.source)
+    manifest = silver.read_builds(root)[-1]
+    with b.stage("silver_check"):
+        with tempfile.TemporaryDirectory(prefix="replay-", dir=b.run_dir) as d:
+            silver.replay(rules, root, args.ledger, manifest, Path(d) / "silver")
+            b.invariants["idempotency_hash_match"] = _digest(Path(d) / "silver") == _digest(root / "silver")
+        live = [e for e in labels.load(args.ledger).view(as_of=manifest["as_of"]) if e.action != "distinct_from"]
+        b.invariants["overlapping_valid_intervals"] = sum(
+            x.target == y.target and labels._overlaps(x, y) for i, x in enumerate(live) for y in live[:i])
+        open_rows = 0
+        for f in (root / "silver" / "readings").rglob("*.jsonl"):
+            with open(f, encoding="utf-8") as lines:
+                open_rows += sum(json.loads(l)["resolution"] in ("unresolved", "missing_key") for l in lines)
+        b.invariants["quarantine_count"] = open_rows
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     p = argparse.ArgumentParser(prog="run_bench.py", description="run an anchorkey command and write run_metrics.json",
@@ -112,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--preserve-insertion-order", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--readback", action="store_true",
                    help="afterwards count bronze with DuckDB (adds DuckDB's memory to the peak)")
+    p.add_argument("--check-silver", action="store_true",
+                   help="after a silver build, replay it and fill the invariants (takes about as long as a full build)")
     cut = argv.index("--") if "--" in argv else len(argv)
     args, command = p.parse_args(argv[:cut]), argv[cut + 1:]
     if not command:
@@ -122,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("this command has no --out: give --run-dir")
     if args.readback and out is None:
         p.error("--readback needs a command with --out")
+    if args.check_silver and (known.command != "silver" or known.replay is not None):
+        p.error("--check-silver needs a silver build")
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_dir = Path(args.run_dir) if args.run_dir else Path(f"{Path(out).resolve()}-bench") / stamp
     config = DuckConfig.resolve(memory_limit=args.memory_limit, threads=args.threads,
@@ -134,6 +185,11 @@ def main(argv: list[str] | None = None) -> int:
             rows, keys = readback(b, Path(out))
             if rows != keys:
                 print(f"READBACK: {rows} rows but {keys} distinct record keys", file=sys.stderr)
+                b.exit_code = 1
+        if args.check_silver and not b.exit_code:
+            check_silver(b, known)
+            if b.invariants["idempotency_hash_match"] is False or b.invariants["overlapping_valid_intervals"]:
+                print("CHECK FAILED: see invariants", file=sys.stderr)
                 b.exit_code = 1
     print(f"metrics -> {b.run_dir / 'run_metrics.json'}", file=sys.stderr)
     return b.exit_code

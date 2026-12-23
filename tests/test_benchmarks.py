@@ -141,7 +141,8 @@ def source(monkeypatch):
     monkeypatch.setattr(HttpTransport, "fetch", lambda self, path, purpose: src.fetch(path, purpose))
     monkeypatch.setattr(HttpTransport, "now", lambda self: src.now)
     monkeypatch.setattr(HttpTransport, "run_id", "run-1")
-    monkeypatch.setattr(HttpTransport, "last_capture", lambda self: None)
+    monkeypatch.setattr(HttpTransport, "last_capture", lambda self: {
+        "seq": 1, "stored_sha256": "0" * 64, "headers": {"date": "Tue, 01 Dec 2026 00:30:00 GMT"}})
     monkeypatch.setattr(HttpTransport, "close", lambda self: self.root / "run-1")
     return src
 
@@ -174,6 +175,26 @@ def test_measuring_changes_nothing_and_every_stage_is_filled(tmp_path, source, c
     assert st["duckdb_readback"]["rows_processed"] == reports[-1]["added"]
     assert m["disk"]["bronze_bytes"] == m["disk"]["bronze_bytes_added"] > 0
     assert m["timing"]["in_stages_seconds"] <= m["timing"]["wall_seconds"] and m["exit_code"] == 0
+
+
+def test_a_silver_build_is_timed_and_its_invariants_checked(tmp_path, source, monkeypatch, capsys):
+    from anchorkey import labels
+    monkeypatch.setattr("anchorkey.pipeline.transport.check_clock", lambda url, ua: {"verdict": "local_ok", "_offset": 0.0})
+    store_, led = tmp_path / "s", tmp_path / "ledger.jsonl"
+    assert cli.main(command(tmp_path, store_)) == 0
+    labels.append(led, {"source": "opensensemap", "action": "is_entity", "regime": "user_typed", "key": "sds011",
+                        "entity_id": "b1", "sensor_id": "s1", "evidence": "e"}, recorded_at="2026-12-01T00:00:00Z")
+    cmd = ["silver", "--source", "opensensemap", "--out", str(store_), "--ledger", str(led)]
+    assert run_bench.main(["--run-dir", str(tmp_path / "r"), "--check-silver", "--", *cmd]) == 0
+    m = metrics(tmp_path / "r")
+    built = m["stages"]["silver_write"]
+    inv = m["invariants"]
+    assert built["calls"] == 1 and built["rows_processed"] > inv["quarantine_count"] > 0
+    assert inv["idempotency_hash_match"] is True and inv["overlapping_valid_intervals"] == 0
+    assert inv["auto_matched_count"] is None and m["disk"]["silver_bytes"] > 0
+    assert not list((tmp_path / "r").glob("replay-*"))
+    with pytest.raises(SystemExit):
+        run_bench.main(["--check-silver", "--", *command(tmp_path, store_)])
 
 
 def test_a_crash_in_the_command_puts_the_functions_back(tmp_path, source, monkeypatch):

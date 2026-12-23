@@ -10,6 +10,7 @@ cli.py — the `anchorkey` command. Standard library only (argparse).
     anchorkey run --source opensensemap --entities BOXES.txt --out DIR [--passes N]
     anchorkey repair --source opensensemap --out DIR (--run RUN_ID | --rebuild)
     anchorkey queue --source opensensemap --out DIR [--ledger LEDGER] [--as-of TS] [--write FILE] [--html FILE]
+    anchorkey silver --source opensensemap --out DIR --ledger LEDGER [--full | --replay N --to DIR]
 
 `validate` exits 0 when every ledger is valid and 1 otherwise, so it can gate a CI job or a
 pre-commit hook. `warnings` lists allowed divergences worth a look and always exits 0 for a valid
@@ -169,6 +170,47 @@ def _cmd_repair(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_silver(args: argparse.Namespace) -> int:
+    """Resolve bronze to anchors (pipeline.silver): only what changed, or all of it with --full, or
+    a past build again with --replay."""
+    import datetime as dt
+    from .pipeline import load_source, silver
+    from .pipeline.store import StoreBusy
+    from .rules import load_rules
+
+    rules = load_rules(args.rules) if args.rules else load_source(args.source)
+    if (args.replay is None) != (args.to is None):
+        print("REFUSED: --replay and --to go together", file=sys.stderr)
+        return 1
+    if not Path(args.ledger).is_file():              # a mistyped path must not mean "nothing is decided"
+        print(f"REFUSED: no ledger at {args.ledger}", file=sys.stderr)
+        return 1
+    if not (Path(args.out) / "changes.jsonl").is_file():
+        print(f"REFUSED: {args.out} is not a store (no changes.jsonl)", file=sys.stderr)
+        return 1
+    try:
+        if args.replay is not None:
+            past = [m for m in silver.read_builds(args.out) if m["build"] == args.replay]
+            if not past:
+                print(f"REFUSED: no build {args.replay} in silver/builds.jsonl", file=sys.stderr)
+                return 1
+            result = silver.replay(rules, args.out, args.ledger, past[-1], args.to, lock_timeout=args.wait)
+        else:
+            from .pipeline.transport import check_clock
+            clock = check_clock(rules.base_url + "/", "anchorkey (silver)")
+            offset = clock.pop("_offset")
+            if offset is None:
+                print(f"REFUSED: the clock could not be checked ({clock['verdict']})", file=sys.stderr)
+                return 2
+            now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=offset)
+            result = silver.build(rules, args.out, args.ledger, now=now, full=args.full, lock_timeout=args.wait)
+    except (silver.SilverRefused, StoreBusy, labels.LedgerError, OSError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
 def _cmd_queue(args: argparse.Namespace) -> int:
     """The review queue for a local store: one item per identity question (pipeline.queue)."""
     from .pipeline import load_source
@@ -279,6 +321,19 @@ def build_parser() -> argparse.ArgumentParser:
     qu.add_argument("--html", help="write the queue as a page to read and decide on (no server needed)")
     qu.add_argument("--proposals", help="step 4's proposals (anchorkey-proposals/1) to pre-fill the items")
     qu.set_defaults(func=_cmd_queue)
+
+    sv = sub.add_parser("silver", help="resolve a local store's readings to anchors")
+    src = sv.add_mutually_exclusive_group(required=True)
+    src.add_argument("--source", help="a bundled rules file, e.g. opensensemap")
+    src.add_argument("--rules", help="path to a rules file")
+    sv.add_argument("--out", required=True, help="the store folder (as given to run)")
+    sv.add_argument("--ledger", required=True, help="the label ledger")
+    how = sv.add_mutually_exclusive_group()
+    how.add_argument("--full", action="store_true", help="rebuild every partition")
+    how.add_argument("--replay", type=int, metavar="N", help="make build N again (its number in silver/builds.jsonl)")
+    sv.add_argument("--to", help="with --replay: an empty folder outside the store")
+    sv.add_argument("--wait", type=float, default=600.0, help="seconds to wait for the store lock")
+    sv.set_defaults(func=_cmd_silver)
     return parser
 
 
