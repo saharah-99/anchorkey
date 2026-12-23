@@ -26,6 +26,8 @@ dev = ["pytest>=8", "hypothesis>=6"]
 figures = ["matplotlib>=3.7"]
 # Only the SQL example needs DuckDB; the kernel and the pipeline are standard library.
 duckdb = ["duckdb>=2.0"]
+# Only benchmarks/ needs these: DuckDB, and psutil to sample memory and CPU.
+bench = ["duckdb>=2.0", "psutil>=6"]
 
 [project.urls]
 Homepage = "https://github.com/saharah-99/anchorkey"

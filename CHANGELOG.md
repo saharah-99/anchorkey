@@ -158,6 +158,11 @@ them under a placeholder).
   logged to `late_arrivals.jsonl`. New optional `[requests]` rules table (URL templates, chunk size, pacing).
   The run's schedule is `pipeline.cadence` itself, so it polls exactly when `replay` says.
 
+- `benchmarks/` (not part of the package; `pip install -e ".[bench]"`): `run_bench.py` runs any
+  `anchorkey` command unchanged and writes `run_metrics.json` beside the store: stage timings, sampled
+  peak memory, CPU and DuckDB spill, bytes on disk, and placeholders for the invariant checks.
+  `monitor.py` also opens a DuckDB connection with memory, thread and spill limits and a JSON profile.
+  What was not measured is `null`, never 0.
 - See the data in SQL: `examples/duckdb_join.py` and `examples/sql/what_was_measured.sql` join what
   `anchorkey run` stored to a label ledger exported with `export_mapping`, in DuckDB: typed name, natural
   key, part (or "(awaiting review)"), unit, readings. The run now also stores what each sensor is
