@@ -48,6 +48,7 @@ from pathlib import Path
 
 from ..candidates import CandidateIndex, split_decided
 from ..labels import Ledger, load as load_ledger, warnings as ledger_warnings
+from ..manifest import parse_jsonl
 from ..rules import Rules
 from . import store
 
@@ -82,8 +83,8 @@ def _identities(root: Path) -> dict[tuple, list[dict]]:
         return out
     per: dict[tuple, dict] = {}
     for f in sorted((root / "identity").rglob("*.jsonl")) if (root / "identity").is_dir() else []:
-        for line in f.read_text(encoding="utf-8").splitlines():
-            if not line or (r := json.loads(line)).get("sensor_id") is None:
+        for r in parse_jsonl(f.read_bytes()):
+            if r.get("sensor_id") is None:
                 continue
             d = per.setdefault((r["source"], r["entity_id"], r["sensor_id"]),
                                {"observed": {}, "labels": {}, "natural_keys": {}, "seen_at": None,
@@ -110,10 +111,7 @@ def _readings(root: Path, source: str, entity: str, sensor: str) -> dict:
     folder = root / "readings" / source / entity / sensor
     rows, first, last, values = 0, None, None, []
     for f in sorted(folder.glob("*.jsonl")) if folder.is_dir() else []:
-        for line in f.read_text(encoding="utf-8").splitlines():
-            if not line:
-                continue
-            r = json.loads(line)
+        for r in parse_jsonl(f.read_bytes()):
             rows += 1
             at = r["observed_at"]
             first = at if first is None or at < first else first

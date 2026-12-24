@@ -58,7 +58,7 @@ from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 from ..labels import _RESOLUTIONS, Entry, Ledger, _Index, load as load_ledger
-from ..manifest import atomic_write
+from ..manifest import atomic_write, parse_jsonl
 from ..rules import SCHEMA_VERSION, NoiseBound, Rules
 from . import store
 from .noise import _number
@@ -304,8 +304,7 @@ def _part(kind: str, base: Path, ch: tuple) -> Path:
 def _bronze(root: Path, ch: tuple, day: str, runs: dict, *, replaying: bool) -> list[dict]:
     """The day's rows from the passes this build may see, in time order."""
     path = _part("readings", root, ch) / f"{day}.jsonl"
-    # Split on newlines only: str.splitlines also splits on characters a typed text may contain (U+2028).
-    rows = [json.loads(l) for l in path.read_bytes().split(b"\n") if l] if path.is_file() else []
+    rows = parse_jsonl(path.read_bytes()) if path.is_file() else []
     found: dict = {}
     for r in rows:
         found[r.get("capture_run")] = found.get(r.get("capture_run"), 0) + 1

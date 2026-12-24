@@ -39,7 +39,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Iterable
 
-from ..manifest import atomic_write, replace_file
+from ..manifest import atomic_write, parse_jsonl, replace_file
 
 __all__ = ["SinkResult", "record_key", "write_readings", "read_readings", "normalize_time",
            "write_identity"]
@@ -162,12 +162,7 @@ def _dumps(row: dict) -> str:
 def _load(path: Path) -> dict[str, dict]:
     if not path.is_file():
         return {}
-    rows = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line:
-            r = json.loads(line)
-            rows[r["record_key"]] = r
-    return rows
+    return {r["record_key"]: r for r in parse_jsonl(path.read_bytes())}
 
 
 _CAPTURE_FIELDS = ("capture_run", "capture_seq", "capture_sha256", "server_time")
@@ -256,10 +251,8 @@ def write_readings(root: str | Path, readings: Iterable[dict], *, capture: dict 
         _repair_tail(log)
         seen = set()
         if log.is_file():
-            for line in log.read_text(encoding="utf-8").splitlines():
-                if line:
-                    c = json.loads(line)
-                    seen.add((c["record_key"], _value_key(c["received"])))
+            for c in parse_jsonl(log.read_bytes()):
+                seen.add((c["record_key"], _value_key(c["received"])))
         new = []
         for c in conflicts:
             k = (c["record_key"], _value_key(c["received"]))
@@ -277,7 +270,7 @@ def read_readings(root: str | Path, source: str, entity_id: str, sensor_id: str)
               / _segment(sensor_id, "sensor_id"))
     out = []
     for f in sorted(folder.glob("*.jsonl")):
-        out += [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l]
+        out += parse_jsonl(f.read_bytes())
     return out
 
 
@@ -310,8 +303,7 @@ def write_identity(root: str | Path, observations: Iterable[dict]) -> int:
         by_file.setdefault(path, []).append(row)
     added = 0
     for path, rows in sorted(by_file.items()):
-        existing = {r["identity_key"]: r for r in (json.loads(l) for l in
-                    (path.read_text(encoding="utf-8").splitlines() if path.is_file() else []) if l)}
+        existing = {r["identity_key"]: r for r in (parse_jsonl(path.read_bytes()) if path.is_file() else [])}
         new = [r for r in rows if r["identity_key"] not in existing]
         for r in new:
             existing[r["identity_key"]] = r

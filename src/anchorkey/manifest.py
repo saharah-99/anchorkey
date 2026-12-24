@@ -104,6 +104,13 @@ def dumps_line(obj: dict) -> str:
     return json.dumps(obj, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def parse_jsonl(data: bytes) -> list[dict]:
+    """Every object in a JSON Lines file's bytes. A line ends at a newline and nowhere else:
+    str.splitlines would also cut at U+2028, U+2029 and U+0085, which JSON lets stand unescaped
+    inside a string, and people do paste them into sensor names and titles."""
+    return [json.loads(l) for l in data.decode("utf-8").split("\n") if l.strip()]
+
+
 def _dumps_manifest(obj: dict) -> str:
     return json.dumps(obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
 

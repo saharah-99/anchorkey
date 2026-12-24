@@ -603,6 +603,30 @@ def test_a_name_with_no_key_and_a_name_with_no_verdict(tmp_path):
                    ("s9", "unresolved", "Unresolved", "no_verdict")}
 
 
+@pytest.mark.parametrize("ch", ["\u2028", "\u2029", "\x85"])
+def test_a_line_separator_in_a_name_or_a_title_stops_nothing(tmp_path, ch):
+    """Characters str.splitlines cuts at and JSON does not escape. The first pull wrote them and every
+    later one died reading them back."""
+    from anchorkey.pipeline.queue import build_queue
+    w = two_boxes(tmp_path, idents={("b1", "s1"): (f"SDS{ch}011", "µg/m³", "PM10"),
+                                    ("b1", "s2"): ("SDS011", "µg/m³", f"PM{ch}10")})
+    w.say(is_sds)
+    w.pull()
+    w.build()
+    with pytest.raises(Crash):
+        w.pull(24, crash_after=4)
+    store.repair_run(RULES, w.root, "run002")
+    w.pull()
+    assert w.build()["mode"] == "incremental"
+    assert store.rebuild(RULES, w.root)["identity_lines"] == 3
+    w.pull()
+    w.build()
+    assert f"SDS{ch}011" in {r["typed_name"] for r in rows(w.root / "silver", "b1", "s1")}
+    with_log = build_queue(RULES, w.root)
+    (w.root / store.TIMELINE).unlink()                     # a store from before the timeline: identity rows
+    assert [i["keys"] for i in build_queue(RULES, w.root)["items"]] == [i["keys"] for i in with_log["items"]]
+
+
 def test_wrong_source_is_refused(tmp_path):
     w = two_boxes(tmp_path)
     w.pull()

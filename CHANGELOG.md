@@ -183,6 +183,9 @@ them under a placeholder).
 ### Fixed
 - The command line no longer stops halfway when the console cannot print a character (for
   example `μ` on a Windows cp1252 console); such characters are escaped.
+- A typed sensor name or title holding U+2028, U+2029 or U+0085 no longer breaks a store: the first
+  pull stored it and every later pull, repair and queue failed reading it back. Files already written
+  are valid and read as they are.
 - `pipeline.noise.deadband`: NaN and infinite values are not numbers to compare. A leading NaN used
   to become the reference value, after which every reading was dropped.
 - `anchorkey run`, after an independent review: a late-data re-check or sweep whose fetch fails is no

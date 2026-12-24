@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Iterable
 from urllib.parse import unquote
 
-from ..manifest import atomic_write
+from ..manifest import atomic_write, parse_jsonl
 from ..rules import Rules
 from .adapter import extract, resolve
 from .checkpoint import Checkpoint
@@ -294,7 +294,7 @@ def read_log(path: Path) -> list[dict]:
     data = path.read_bytes()
     if data and not data.endswith(b"\n"):
         data = data[: data.rfind(b"\n") + 1]
-    return [json.loads(l) for l in data.decode("utf-8").splitlines() if l.strip()]
+    return parse_jsonl(data)
 
 
 def last_identities(root: Path) -> dict[tuple, dict]:
@@ -325,9 +325,7 @@ def _bronze_counts(root: Path, run: str, partitions: Iterable[tuple]) -> dict[tu
         p = root / "readings" / s / e / c / f"{d}.jsonl"
         n = 0
         if p.is_file():
-            for l in p.read_text(encoding="utf-8").splitlines():
-                if l and json.loads(l).get("capture_run") == run:
-                    n += 1
+            n = sum(r.get("capture_run") == run for r in parse_jsonl(p.read_bytes()))
         out[(s, e, c, d)] = n
     return out
 
@@ -450,10 +448,7 @@ def rebuild(rules: Rules, root: str | Path) -> dict:
     counts: dict[str, dict[tuple, int]] = {}
     unattributed = 0
     for f in sorted((root / "readings").rglob("*.jsonl")) if (root / "readings").is_dir() else []:
-        for l in f.read_text(encoding="utf-8").splitlines():
-            if not l:
-                continue
-            r = json.loads(l)
+        for r in parse_jsonl(f.read_bytes()):
             run = r.get("capture_run")
             if run is None:
                 unattributed += 1
