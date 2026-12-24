@@ -191,10 +191,69 @@ def test_a_silver_build_is_timed_and_its_invariants_checked(tmp_path, source, mo
     inv = m["invariants"]
     assert built["calls"] == 1 and built["rows_processed"] > inv["quarantine_count"] > 0
     assert inv["idempotency_hash_match"] is True and inv["overlapping_valid_intervals"] == 0
+    assert inv["overlapping_system_intervals"] == 0 and inv["silent_valid_time_gaps"] == 0
     assert inv["auto_matched_count"] is None and m["disk"]["silver_bytes"] > 0
     assert not list((tmp_path / "r").glob("replay-*"))
     with pytest.raises(SystemExit):
         run_bench.main(["--check-silver", "--", *command(tmp_path, store_)])
+
+
+def verdicts(*specs) -> list:
+    """Entries straight from their fields, past the ledger's own checks: (target, recorded day, valid
+    from day, valid to day), or (retracts, recorded day)."""
+    from anchorkey.labels import Entry
+    day = lambda d: None if d is None else dt.datetime(2026, 12, d, tzinfo=dt.timezone.utc)
+    out = []
+    for seq, s in enumerate(specs, start=1):
+        if isinstance(s[0], int):
+            out.append(Entry(seq, day(s[1]), "x", "retract", retracts=s[0]))
+        else:
+            out.append(Entry(seq, day(s[1]), "x", "is_entity", key="k", sensor_id=s[0], entity_id="b",
+                             valid_from=day(s[2]), valid_to=day(s[3])))
+    return out
+
+
+@pytest.mark.parametrize("specs, holes", [
+    ([("c1", 1, None, 5), ("c1", 1, 7, None)], [(5, 7)]),
+    ([("c1", 1, 7, None), ("c1", 1, None, 5)], [(5, 7)]),                       # in any order
+    ([("c1", 1, None, 5), ("c1", 1, 5, None)], []),                             # they touch
+    ([("c1", 1, None, 5), ("c2", 1, 7, None)], []),                             # two targets
+    ([("c1", 1, 3, 5)], []),                                                    # an edge is not a hole
+    ([("c1", 1, 1, 9), ("c1", 1, 2, 3), ("c1", 1, 11, 12)], [(9, 11)]),
+    ([("c1", 1, None, 3), ("c1", 1, 4, 6), ("c1", 1, 8, None)], [(3, 4), (6, 8)]),
+])
+def test_holes_between_the_verdicts_on_one_target(specs, holes):
+    assert [(a.day, z.day) for _, a, z in run_bench.valid_gaps(verdicts(*specs))] == holes
+
+
+@pytest.mark.parametrize("specs, valid, system", [
+    ([("c1", 1, None, None), ("c1", 2, None, None)], 1, 1),
+    ([("c1", 1, None, 5), ("c1", 2, 5, None)], 0, 0),                           # valid times only touch
+    ([("c1", 1, None, None), (1, 3), ("c1", 3, None, None)], 0, 0),             # corrected in one batch
+    ([("c1", 1, None, None), ("c1", 2, None, None), (1, 3)], 0, 1),             # overlapped once, not now
+    ([("c1", 1, None, None), ("c2", 1, None, None)], 0, 0),
+])
+def test_overlaps_now_and_at_any_time_in_the_ledgers_history(specs, valid, system):
+    entries = verdicts(*specs)
+    gone = {e.retracts for e in entries if e.action == "retract"}
+    assert run_bench.valid_overlaps([e for e in entries if e.seq not in gone]) == valid
+    assert run_bench.system_overlaps(entries) == system
+
+
+def test_a_gap_that_a_broader_verdict_hides_is_counted_and_named(tmp_path, source, monkeypatch, capsys):
+    from anchorkey import labels
+    monkeypatch.setattr("anchorkey.pipeline.transport.check_clock", lambda url, ua: {"verdict": "local_ok", "_offset": 0.0})
+    store_, led = tmp_path / "s", tmp_path / "ledger.jsonl"
+    assert cli.main(command(tmp_path, store_)) == 0
+    base = {"source": "opensensemap", "regime": "user_typed", "key": "sds011", "evidence": "e"}
+    fix = {**base, "action": "same_as", "canonical": "pms7003", "entity_id": "b1", "sensor_id": "s1"}
+    labels.append_batch(led, [{**base, "action": "is_entity"}, {**fix, "valid_to": "2026-11-30T06:00:00Z"},
+                              {**fix, "valid_from": "2026-11-30T12:00:00Z"}], recorded_at="2026-12-01T00:00:00Z")
+    cmd = ["silver", "--source", "opensensemap", "--out", str(store_), "--ledger", str(led)]
+    assert run_bench.main(["--run-dir", str(tmp_path / "r"), "--check-silver", "--", *cmd]) == 0
+    inv = metrics(tmp_path / "r")["invariants"]
+    assert inv["silent_valid_time_gaps"] == 1 and inv["quarantine_count"] == 0       # nothing else shows it
+    assert "GAP: no verdict on" in (err := capsys.readouterr().err) and "2026-11-30T06:00:00Z" in err
 
 
 def test_a_crash_in_the_command_puts_the_functions_back(tmp_path, source, monkeypatch):

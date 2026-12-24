@@ -27,10 +27,15 @@ duplicates included; for silver_write, the rows built.
 INVARIANTS (--check-silver, after a `silver` build; null when not checked)
   idempotency_hash_match       the build made again from its manifest gives the same bytes
   overlapping_valid_intervals  pairs of live verdicts on one target with overlapping valid time
+  overlapping_system_intervals the same, at any time in the ledger's history up to the build's as_of
+  silent_valid_time_gaps       holes between the live verdicts on one target. In a hole a broader
+                               verdict, if there is one, takes over without a word: a channel known
+                               to be an SDS011 goes back to being what its owner typed, resolved
+                               and wrong, so quarantine_count does not show it. Each is printed.
+                               It can be meant, so it does not fail the run.
   quarantine_count             silver rows with no verdict (unresolved or missing_key)
-The other three stay null. Nothing here is matched automatically, transaction time is one
-non-decreasing column the ledger refuses to load out of order, and a gap in valid time is an
-unresolved row, already in quarantine_count.
+The ledger refuses to load with either kind of overlap, so those two are a second opinion and should
+be 0. auto_matched_count stays null: nothing here is matched automatically.
  Time outside the stages is the clock check, checkpoints, and sleep between passes.
 """
 
@@ -129,6 +134,57 @@ def _digest(base: Path) -> str:
     return h.hexdigest()
 
 
+def _by_target(entries) -> list[list]:
+    out: dict = {}
+    for e in entries:
+        if e.action not in ("retract", "distinct_from"):       # a pair constraint resolves nothing
+            out.setdefault(e.target, []).append(e)
+    return list(out.values())
+
+
+def valid_overlaps(live) -> int:
+    """Pairs of verdicts on one target whose valid times overlap."""
+    return sum(labels._overlaps(x, y) for g in _by_target(live) for i, x in enumerate(g) for y in g[:i])
+
+
+def valid_gaps(live) -> list[tuple]:
+    """(target, from, to) for every hole between the verdicts on one target."""
+    gaps = []
+    for g in _by_target(live):
+        # None is unbounded: first as a start, last as an end.
+        spans = sorted(((e.valid_from, e.valid_to) for e in g), key=lambda s: (s[0] is not None, s[0] or 0))
+        end = spans[0][1]
+        for start, stop in spans[1:]:
+            if end is None:
+                break
+            if start is not None and start > end:
+                gaps.append((g[0].target, end, start))
+            end = None if stop is None else max(end, stop)
+    return gaps
+
+
+def system_overlaps(entries) -> int:
+    """Pairs of verdicts on one target that overlap in valid time and were both in force at some
+    moment of transaction time. A verdict is in force from its recorded_at until the recorded_at of
+    the retract that withdrew it."""
+    by_seq, live, until = {}, {}, {}
+    for e in entries:
+        by_seq[e.seq] = e
+        if e.action == "retract":
+            for s in labels._retracted_by(e, by_seq, live):
+                del live[s]
+                until[s] = e.recorded_at
+        else:
+            live[e.seq] = e
+
+    def together(x, y) -> bool:
+        ends = [until[e.seq] for e in (x, y) if e.seq in until]
+        return not ends or max(x.recorded_at, y.recorded_at) < min(ends)
+
+    return sum(labels._overlaps(x, y) and together(x, y)
+               for g in _by_target(entries) for i, x in enumerate(g) for y in g[:i])
+
+
 def check_silver(b: BenchRun, args: argparse.Namespace) -> None:
     """Fill the invariants a silver build can answer for."""
     root = Path(args.out)
@@ -138,9 +194,15 @@ def check_silver(b: BenchRun, args: argparse.Namespace) -> None:
         with tempfile.TemporaryDirectory(prefix="replay-", dir=b.run_dir) as d:
             silver.replay(rules, root, args.ledger, manifest, Path(d) / "silver")
             b.invariants["idempotency_hash_match"] = _digest(Path(d) / "silver") == _digest(root / "silver")
-        live = [e for e in labels.load(args.ledger).view(as_of=manifest["as_of"]) if e.action != "distinct_from"]
-        b.invariants["overlapping_valid_intervals"] = sum(
-            x.target == y.target and labels._overlaps(x, y) for i, x in enumerate(live) for y in live[:i])
+        ledger = labels.load(args.ledger)
+        live = ledger.view(as_of=manifest["as_of"])
+        b.invariants["overlapping_valid_intervals"] = valid_overlaps(live)
+        b.invariants["overlapping_system_intervals"] = system_overlaps(ledger.entries[:manifest["ledger"]["seq"]])
+        gaps = valid_gaps(live)
+        b.invariants["silent_valid_time_gaps"] = len(gaps)
+        for target, start, end in gaps:
+            print(f"GAP: no verdict on {labels._show(target)} from {start:%Y-%m-%dT%H:%M:%SZ} to "
+                  f"{end:%Y-%m-%dT%H:%M:%SZ}; a broader verdict applies there, if any", file=sys.stderr)
         open_rows = 0
         for f in (root / "silver" / "readings").rglob("*.jsonl"):
             with open(f, encoding="utf-8") as lines:
@@ -188,7 +250,8 @@ def main(argv: list[str] | None = None) -> int:
                 b.exit_code = 1
         if args.check_silver and not b.exit_code:
             check_silver(b, known)
-            if b.invariants["idempotency_hash_match"] is False or b.invariants["overlapping_valid_intervals"]:
+            if (b.invariants["idempotency_hash_match"] is False or b.invariants["overlapping_valid_intervals"]
+                    or b.invariants["overlapping_system_intervals"]):
                 print("CHECK FAILED: see invariants", file=sys.stderr)
                 b.exit_code = 1
     print(f"metrics -> {b.run_dir / 'run_metrics.json'}", file=sys.stderr)
