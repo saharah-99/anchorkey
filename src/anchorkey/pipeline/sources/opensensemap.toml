@@ -61,11 +61,13 @@ sweep_days = 7
 [noise_filter]
 mode = "deadband"
 
+# The part cannot say 100: RH = register / 2^16 x 100 and the register's two lowest bits are always 0,
+# so full scale is 65532 / 65536 = 99.994 %. Boxes send that as 99.99, or as 100.0 to one decimal.
 [[noise_filter.bound]]
 match = { sensor_model = "hdc1080", unit = "%" }
 bound = 0.1
-range_max = 100
-source = "TI HDC1080 datasheet SNAS672A: humidity repeatability 0.1 %RH (14-bit)"
+range_max = 99.99
+source = "TI HDC1080 datasheet SNAS672A: humidity repeatability 0.1 %RH (14-bit); full scale 99.994 %RH (section 8.6.2)"
 
 [[noise_filter.bound]]
 match = { sensor_model = "hdc1080", unit = ["°c", "c°", "oc"] }

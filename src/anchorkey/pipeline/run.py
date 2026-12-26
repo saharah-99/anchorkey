@@ -27,8 +27,9 @@ WHAT A PASS DOES FOR EACH BOX (rules: [cadence] range_catchup, dormant_probe = "
                again once a day, and sweep_days = N fetches the previous 2N days again every N
                days, for every sensor whose newest reading is on or after the window (one detail
                request per box decides that; sensors silent through the window are skipped).
-               Readings a re-check adds are written to the sink and logged to late_arrivals.jsonl
-               with when they were found. A reading up to N days late is caught wherever the sweep
+               Readings a re-check adds are written to the sink; those older than the sensor's
+               checkpoint (asked for once, and not there) are logged to late_arrivals.jsonl with
+               when they were found. A reading up to N days late is caught wherever the sweep
                falls; later than that, not. Why 2N: a reading taken just before a sweep and
                uploaded just after it is outside every later N-day window, so a sweep every P days
                that must catch G days of lateness has to look back G + P days (D-061). P is the
@@ -157,8 +158,7 @@ class _Pass:
         added = self._sink([r for r in out.readings if r["observed_at"]]).added_rows
         # A newest reading that is OLDER than the sensor's checkpoint reached the source after its
         # window was caught up: a late arrival, logged like the ones a re-check finds.
-        self._late([r for r in added if (c := self.cp.caught_up_to(box, r["sensor_id"])) is not None
-                    and _t(r["observed_at"]) < c], "detail")
+        self._late(box, added, "detail")
         write_identity(self.root, out.observations)          # what each sensor is, for SQL joins
         # Identity changes and this capture's confirmations are saved NOW, before any range fetch,
         # so a crash later in the pass cannot lose them (D-095).
@@ -212,7 +212,7 @@ class _Pass:
         sweep, whichever is earlier (module docstring: why). Nothing before the box's scope_from
         (the start of its first lookback) is fetched. A day both would fetch is
         fetched once. A day counts as checked only when its fetches succeeded; a failure leaves it
-        for the next pass. Readings a re-check adds are logged to late_arrivals.jsonl.
+        for the next pass. Late readings a re-check adds are logged to late_arrivals.jsonl.
 
         `before`: each sensor's checkpoint from BEFORE this pass's catch-up. A day that starts at or
         after it and ends by the sensor's checkpoint now was fetched by that catch-up seconds ago:
@@ -288,7 +288,7 @@ class _Pass:
                 if rows is None:
                     failed.add(d)
                 else:
-                    self._late(self._sink(rows).added_rows, days[d])
+                    self._late(box, self._sink(rows).added_rows, days[d])
         self._mark(b, days, failed=failed, sweep_due=sweep_due)
         self.cp.save(self.root)
 
@@ -304,9 +304,14 @@ class _Pass:
         if sweep_due and not failed:
             b["swept_on"] = self.now.date().isoformat()
 
-    def _late(self, added: list[dict], kind: str) -> None:
-        """Log readings a re-check found: they were not there when their window was caught up.
+    def _late(self, box: str, added: list[dict], kind: str) -> None:
+        """Log the readings among `added` that arrived LATE: older than the sensor's checkpoint, so
+        their time had been asked for and they were not there. A newer one is not late, nobody had
+        asked yet: a dormant box that wakes between two probes has its new readings fetched by the
+        daily re-check before its next probe is due.
         Operational metadata, kept out of the sink so the sink stays a function of the data."""
+        added = [r for r in added if (c := self.cp.caught_up_to(box, r["sensor_id"])) is not None
+                 and _t(r["observed_at"]) < c]
         if not added:
             return
         self.report.late_arrivals += len(added)

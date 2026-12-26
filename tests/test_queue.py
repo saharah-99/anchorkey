@@ -150,6 +150,20 @@ def test_values_that_do_not_fit_the_unit(tmp_path):
     assert build_queue(RULES, tmp_path)["value_range"] == {"fit": 0, "misfit": 0, "unknown": 4}
 
 
+def test_a_range_is_compared_at_the_precision_the_channel_reports(tmp_path):
+    """The HDC1080's full scale is 99.994 %: a box sending one decimal says 100.0, and that fits. The
+    AM2302's is 99.9, and 100.0 there is not the part's own reading."""
+    from anchorkey.pipeline import load_source
+    channel(tmp_path, "b1", "s1", "HDC1080", "%", "rel. Luftfeuchte", n=40, value=100.0)
+    channel(tmp_path, "b2", "s1", "HDC1080", "%", "rel. Luftfeuchte", n=40, value=99.99)
+    channel(tmp_path, "b3", "s1", "HDC1080", "%", "rel. Luftfeuchte", n=40, value=100.2)
+    channel(tmp_path, "b4", "s1", "DHT22", "%", "rel. Luftfeuchte", n=40, value=100.0)
+    channel(tmp_path, "b5", "s1", "DHT22", "%", "rel. Luftfeuchte", n=40, value=99.9)
+    doc = build_queue(load_source("opensensemap"), tmp_path)
+    assert sorted(i["boxes"][0]["entity_id"] for i in items(doc, "value_range")) == ["b3", "b4"]
+    assert doc["value_range"] == {"fit": 3, "misfit": 2, "unknown": 0}
+
+
 def test_an_identity_change_is_an_item_with_its_bracket(tmp_path):
     channel(tmp_path, "b1", "s1", "SDS011", "µg/m³", "PM10")
     found = lambda model: {("opensensemap", "b1", "s1"): {"observed": {"sensor_model": model, "unit": "µg/m³"},

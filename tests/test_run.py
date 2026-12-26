@@ -317,6 +317,21 @@ def test_a_buffered_reading_older_than_the_checkpoint_is_logged_as_late(tmp_path
     assert log[0]["found_by"] in {"detail", "recheck"}
 
 
+def test_readings_nobody_had_asked_for_yet_are_not_late(tmp_path):
+    """A dormant box wakes between two probes and midnight's re-check fetches its new readings first.
+    One 200-box day logged 875 of these as late, and one reading that was. Here one
+    reading is really late: taken as the box went quiet, sent hours later."""
+    quiet, wake = T0 + dt.timedelta(hours=18, minutes=40), T0 + dt.timedelta(hours=21, minutes=40)
+    late = T0 + dt.timedelta(hours=18, minutes=45)
+    s = series(T0 - dt.timedelta(hours=2), quiet) + [(late, 7.0, T0 + dt.timedelta(hours=21))] \
+        + series(wake, T0 + dt.timedelta(hours=30))
+    src = FakeSource({"b1": {"s1": s}})
+    drive(src, tmp_path, 25, ["b1"])                               # through the re-check after midnight
+    got = set(stored_times(tmp_path, "b1", "s1"))
+    assert late in got and wake in got
+    assert [r["observed_at"] for r in late_log(tmp_path)] == [iso(late)]
+
+
 # --------------------------------------------------------------------------- #
 # Fixes after the v0.3.0 fix review (D-061): the sweep looks back 2N days every N days.
 # --------------------------------------------------------------------------- #

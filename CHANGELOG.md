@@ -183,6 +183,13 @@ them under a placeholder).
 ### Fixed
 - The command line no longer stops halfway when the console cannot print a character (for
   example `μ` on a Windows cp1252 console); such characters are escaped.
+- `late_arrivals.jsonl` and the pass report count a reading as late only if it is older than the
+  sensor's checkpoint, that is, its time had been asked for and it was not there. The daily re-check
+  used to log everything it added, including the new readings of a dormant box that had woken before
+  its next probe. The readings themselves were always stored correctly.
+- openSenseMap rules: HDC1080 humidity is flagged at its limit from 99.99 %, not 100. The part's full
+  scale is 99.994 %, so a box sending two decimals never reached 100 and was never flagged. The
+  queue's value-range check compares at the precision a channel reports, so 100.0 still fits.
 - A typed sensor name or title holding U+2028, U+2029 or U+0085 no longer breaks a store: the first
   pull stored it and every later pull, repair and queue failed reading it back. Files already written
   are valid and read as they are.

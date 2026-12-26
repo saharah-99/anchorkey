@@ -323,7 +323,10 @@ def build_queue(rules: Rules, root: str | Path, *, ledger: Ledger | str | Path |
         lo, hi, src = rng
         vals = sorted(c["values"])
         p5, p95 = _percentile(vals, 5), _percentile(vals, 95)
-        fits = (lo is None or p5 >= lo) and (hi is None or p95 <= hi)
+        # Compared at the precision the channel reports, one decimal at least: a part whose full scale
+        # is 99.99 reads 100.0 on a box that sends one decimal, and that is no misfit.
+        nd = max(1, max(len(repr(v).partition(".")[2]) for v in (p5, p95)))
+        fits = (lo is None or p5 >= round(lo, nd)) and (hi is None or p95 <= round(hi, nd))
         c["value_range"] = "fit" if fits else "misfit"
         if not fits:
             items.append({"kind": "value_range", "keys": [c["model_key"]], "unit": c["unit_key"],

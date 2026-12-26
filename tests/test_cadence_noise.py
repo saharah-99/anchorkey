@@ -221,6 +221,13 @@ def test_bundled_opensensemap_rules_carry_the_agreed_settings():
     assert all(b.source for b in r.noise_bounds)
 
 
+def test_the_hdc1080_is_flagged_at_the_highest_reading_it_can_give():
+    b = load_source("opensensemap").noise_bound({"sensor_model": "hdc1080", "unit": "%"})
+    assert round(65532 / 65536 * 100, 2) == b.range_max == 99.99
+    got = deadband([{"value": v} for v in (99.98, 99.99, 100.0)], b)
+    assert got.at_range_limit == 2
+
+
 @pytest.mark.parametrize("model, typed, meant, limit", [
     ("SDS011", "µg/cm³", "µg/m³", 999.9),
     ("BME280", "%RF", "%", 100),
