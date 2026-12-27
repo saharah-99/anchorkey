@@ -190,6 +190,10 @@ them under a placeholder).
 - openSenseMap rules: HDC1080 humidity is flagged at its limit from 99.99 %, not 100. The part's full
   scale is 99.994 %, so a box sending two decimals never reached 100 and was never flagged. The
   queue's value-range check compares at the precision a channel reports, so 100.0 still fits.
+- openSenseMap rules: both ends of the manufacturers' measurement ranges for the BME280, HDC1080 and
+  DHT22 (only upper humidity limits were there), so a temperature stuck at -140 °C or a pressure sent
+  in the wrong unit is flagged and queued. New: a noise bound and range for DPS310 pressure, and
+  `%RH` read as `%` on the DHT22. A silver build after this change is a full one.
 - A typed sensor name or title holding U+2028, U+2029 or U+0085 no longer breaks a store: the first
   pull stored it and every later pull, repair and queue failed reading it back. Files already written
   are valid and read as they are.

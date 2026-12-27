@@ -135,9 +135,10 @@ def test_a_repeated_model_unit_and_title_is_a_possible_second_unit(tmp_path):
 
 
 def test_values_that_do_not_fit_the_unit(tmp_path):
-    ranged = parse_rules(TOML.replace('match = { sensor_model = "bme280", unit = "hpa" }\nbound = 0.013',
-                                      'match = { sensor_model = "bme280", unit = "hpa" }\nbound = 0.013\n'
-                                      'range_min = 300\nrange_max = 1100'))
+    pa_range = "range_min = 30000\nrange_max = 110000\n"
+    assert TOML.count(pa_range) == 1
+    ranged = parse_rules(TOML.replace(pa_range, ""))                                 # hPa has a range, Pa has none
+    bare = parse_rules("".join(l for l in TOML.splitlines(keepends=True) if not l.startswith(("range_min", "range_max ="))))
     channel(tmp_path, "b1", "s1", "BME280", "hPa", "Luftdruck", n=40, value=lambda i: 99_500 + i)   # pascals
     channel(tmp_path, "b2", "s1", "BME280", "hPa", "Luftdruck", n=40, value=lambda i: 1013 + i / 10)
     channel(tmp_path, "b3", "s1", "BME280", "Pa", "Luftdruck", n=40, value=99_500.0)                # no range
@@ -147,7 +148,7 @@ def test_values_that_do_not_fit_the_unit(tmp_path):
     [vr] = items(doc, "value_range")
     assert vr["boxes"][0]["entity_id"] == "b1" and "99501 to 99537" in vr["why"]   # nearest rank: 2nd and 38th of 40
     assert doc["value_range"] == {"fit": 2, "misfit": 1, "unknown": 1}
-    assert build_queue(RULES, tmp_path)["value_range"] == {"fit": 0, "misfit": 0, "unknown": 4}
+    assert build_queue(bare, tmp_path)["value_range"] == {"fit": 0, "misfit": 0, "unknown": 4}
 
 
 def test_a_range_is_compared_at_the_precision_the_channel_reports(tmp_path):

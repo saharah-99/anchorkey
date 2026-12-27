@@ -231,8 +231,9 @@ def test_the_hdc1080_is_flagged_at_the_highest_reading_it_can_give():
 @pytest.mark.parametrize("model, typed, meant, limit", [
     ("SDS011", "µg/cm³", "µg/m³", 999.9),
     ("BME280", "%RF", "%", 100),
+    ("DHT22", "%RH", "%", 99.9),
 ])
-def test_bundled_rules_read_two_mistyped_units_as_the_units_the_part_has(model, typed, meant, limit):
+def test_bundled_rules_read_mistyped_units_as_the_units_the_part_has(model, typed, meant, limit):
     r = load_source("opensensemap")
     body = json.dumps({"_id": "b1", "sensors": [
         {"_id": "typed", "sensorType": model, "unit": typed},
@@ -250,6 +251,24 @@ def test_bundled_rules_read_two_mistyped_units_as_the_units_the_part_has(model, 
 # --------------------------------------------------------------------------- #
 @pytest.mark.skipif(not (_CAPTURE / "analyse_step_e.py").is_file(),
                     reason="data/capture/ is held until Paper 3 ships")
+@pytest.mark.parametrize("model, unit, lo, hi", [
+    ("bme280", "°c", -40, 85), ("bme280", "pa", 30000, 110000), ("bme280", "hpa", 300, 1100), ("bme280", "%", 0, 100),
+    ("hdc1080", "°c", -40, 125), ("hdc1080", "%", 0, 99.99),
+    ("dht22", "°c", -40, 80), ("dht22", "%", 0, 99.9),
+    ("dps310", "hpa", 300, 1200), ("dps310", "mbar", 300, 1200),
+])
+def test_readings_at_either_end_of_a_parts_range_are_flagged(model, unit, lo, hi):
+    b = load_source("opensensemap").noise_bound({"sensor_model": model, "unit": unit})
+    assert (b.range_min, b.range_max) == (lo, hi)
+    got = deadband([{"value": v} for v in (lo - 1, lo, (lo + hi) / 2, hi, hi + 1)], b)
+    assert got.at_range_limit == 4
+
+
+def test_zero_dust_is_clean_air_not_a_limit():
+    b = load_source("opensensemap").noise_bound({"sensor_model": "sds011", "unit": "μg/m3"})
+    assert deadband([{"value": 0.0}], b).at_range_limit == 0
+
+
 def test_replay_matches_the_paper3_analysis():
     spec = importlib.util.spec_from_file_location("analyse_step_e", _CAPTURE / "analyse_step_e.py")
     a = importlib.util.module_from_spec(spec)
