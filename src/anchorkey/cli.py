@@ -63,7 +63,7 @@ def _cmd_warnings(args: argparse.Namespace) -> int:
 
 
 def _cmd_record(args: argparse.Namespace) -> int:
-    """Record the queue page's decisions: one batch per item; rules edits printed, never written."""
+    """Record the queue page's decisions: each item whole or not at all; rules edits printed, never written."""
     import datetime as dt
     from .pipeline import load_source
     from .pipeline.decisions import record
@@ -91,7 +91,8 @@ def _cmd_record(args: argparse.Namespace) -> int:
         return 1
     tag = "would record" if args.dry_run else "recorded"
     for r in result["recorded"]:
-        print(f"{tag} {r['kind']} {'/'.join(r['keys'])}: seq {r['seqs'][0]}-{r['seqs'][-1]} (batch {r['batch']})")
+        print(f"{tag} {r['kind']} {'/'.join(r['keys'])}: seq {r['seqs'][0]}-{r['seqs'][-1]} "
+              f"({len(r['batches'])} batch{'es' if len(r['batches']) > 1 else ''})")
     for r in result["refused"]:
         print(f"REFUSED {r['kind']} {'/'.join(r['keys'])}: nothing written for it", file=sys.stderr)
         for p in r["problems"]:
@@ -108,6 +109,18 @@ def _cmd_record(args: argparse.Namespace) -> int:
 def _cmd_add(args: argparse.Namespace) -> int:
     record = {f: getattr(args, f) for f in _ADD_FIELDS if getattr(args, f) is not None}
     try:
+        if args.action == "retract" and args.retracts and not args.whole_batch and Path(args.ledger).exists():
+            also = [e for e in labels.withdrawn_by(args.ledger, args.retracts) if e.seq != args.retracts]
+            if also:
+                print(f"REFUSED: nothing was written to {args.ledger}\n  seq {args.retracts} was recorded in one "
+                      f"batch with {len(also)} other live line(s); retracting it withdraws them too:", file=sys.stderr)
+                for e in also:
+                    where = " ".join(x for x in (e.entity_id and f"box {e.entity_id}", e.sensor_id and
+                                                 f"channel {e.sensor_id}", e.label and f"title {e.label!r}") if x)
+                    print(f"    seq {e.seq}: {e.action} {e.key} {where or '(every record)'}", file=sys.stderr)
+                print("  To withdraw them all, add --whole-batch, then record again the ones that still hold.",
+                      file=sys.stderr)
+                return 1
         entry = labels.append(args.ledger, record, recorded_at=args.recorded_at)
     except (labels.LedgerError, ValueError) as exc:
         print(f"REFUSED: nothing was written to {args.ledger}", file=sys.stderr)
@@ -265,6 +278,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--valid-to", dest="valid_to", help="UTC, exclusive (omit: unbounded)")
     a.add_argument("--retracts", type=int, help="retract: the seq to withdraw")
     a.add_argument("--reason", help="retract: why")
+    a.add_argument("--whole-batch", action="store_true",
+                   help="retract: go ahead although other lines recorded in the same batch are withdrawn too")
     a.add_argument("--evidence", help="where the verdict comes from (e.g. a datasheet URL)")
     a.add_argument("--evidence-grade", dest="evidence_grade", choices=labels.EVIDENCE_GRADES,
                    help="High: the manufacturer settles it; Medium: partly; Low: secondary sources only")
@@ -273,7 +288,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="UTC transaction time (default: now from the local clock)")
     a.set_defaults(func=_cmd_add)
 
-    rc = lab_sub.add_parser("record", help="record the review page's decisions.json, one batch per item")
+    rc = lab_sub.add_parser("record", help="record the review page's decisions.json: each item whole or not at all")
     rc.add_argument("decisions", metavar="DECISIONS", help="the decisions.json the queue page downloaded")
     rc.add_argument("--ledger", required=True, help="the ledger file (created if missing)")
     rsrc = rc.add_mutually_exclusive_group(required=True)

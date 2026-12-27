@@ -4,7 +4,9 @@
 Tests for recording the review page's decisions (pipeline.decisions, `anchorkey labels record`).
 
 Promises:
-  * ONE BATCH PER ITEM: all of an item's lines or none, one recorded_at, one batch stamp.
+  * AN ITEM IS WRITTEN WHOLE OR NOT AT ALL, with one recorded_at.
+  * EACH CHANNEL CAN BE WITHDRAWN ALONE: one batch per channel; a line with a wider scope keeps its
+    item in one batch.
   * A REFUSED ITEM WRITES NOTHING, with the ledger's own message; the other items are recorded.
   * DEFERRED ITEMS RECORD NOTHING; RULES CHANGES ARE PRINTED AS EDITS, NEVER WRITTEN.
   * THE WHY IS KEPT: CORRECTION or CHANGE, justification and evidence date go into the line's note.
@@ -43,16 +45,63 @@ def item(keys, lines, **kw):
             "justification": "the manufacturer lists it", "evidence_accessed": "2026-12-14", "lines": lines, **kw}
 
 
-def test_each_item_is_one_batch_and_keeps_its_why(tmp_path):
+def test_each_channel_is_one_batch_and_keeps_its_why(tmp_path):
     led = tmp_path / "labels.jsonl"
     d = doc([item(["bme280"], [line("is_entity", "bme280")]),
              item(["pms7003"], [line("is_entity", "pms7003", entity_id="b1", sensor_id=s) for s in ("s1", "s2")])])
     res = record(d, led, RULES, recorded_at=T)
     assert [r["seqs"] for r in res["recorded"]] == [[1], [2, 3]] and res["refused"] == []
     es = labels.load(led).entries
-    assert [e.batch for e in es] == [1, 2, 2] and len({e.recorded_at for e in es}) == 1
+    assert [e.batch for e in es] == [1, 2, 3] and len({e.recorded_at for e in es}) == 1
     assert es[1].note == "CORRECTION; the manufacturer lists it; evidence accessed 2026-12-14"
     assert all(e.evidence == EV and e.evidence_grade == "High" for e in es)
+
+
+def test_one_channel_can_be_corrected_without_the_others(tmp_path):
+    led = tmp_path / "labels.jsonl"
+    at = lambda s: {"entity_id": "b1", "sensor_id": s}
+    record(doc([item(["ds18b20"], [line("is_entity", "ds18b20", **at(s)) for s in ("s1", "s2", "s3")])]), led, RULES, recorded_at=T)
+    assert [e.seq for e in labels.withdrawn_by(led, 2)] == [2] and labels.withdrawn_by(led, 9) == []
+    labels.append(led, {"source": "opensensemap", "action": "retract", "retracts": 2, "reason": "x"}, recorded_at=T)
+    of = lambda s: labels.load(led).resolve("ds18b20", valid_at=T, as_of=T, entity_id="b1", sensor_id=s)
+    assert of("s2") is None and of("s1").seq == 1 and of("s3").seq == 3
+
+
+def test_lines_that_belong_together_share_a_batch(tmp_path):
+    led, swap = tmp_path / "labels.jsonl", "2026-12-11T06:00:00Z"
+    at = lambda s: {"entity_id": "b1", "sensor_id": s}
+    d = doc([item(["a"], [line("is_entity", "sds018", valid_to=swap, **at("s1")), line("is_entity", "bh1750", **at("s2")),
+                          line("is_entity", "pms7003", valid_from=swap, **at("s1"))]),       # s1: a swap, two lines
+             item(["b"], [line("same_as", "bbme280", canonical="bme280"),                     # a name-wide line
+                          line("is_entity", "sps30", **at("s3")), line("is_entity", "sps30", **at("s4"))])])
+    res = record(d, led, RULES, recorded_at=T)
+    es = labels.load(led).entries
+    assert [(e.key, e.batch) for e in es] == [("sds018", 1), ("pms7003", 1), ("bh1750", 3), ("bbme280", 4), ("sps30", 4), ("sps30", 4)]
+    assert [r["batches"] for r in res["recorded"]] == [[1, 3], [4]] and labels.validate(led) == []
+
+
+def test_one_bad_channel_refuses_the_whole_item(tmp_path):
+    led = tmp_path / "labels.jsonl"
+    labels.append(led, line("same_as", "hhdc1080", canonical="hdc1080"), recorded_at="2026-12-13T00:00:00Z")
+    before = led.read_bytes()
+    d = doc([item(["x"], [line("is_entity", "bh1750", entity_id="b1", sensor_id="s1"),
+                          line("same_as", "hdc1080", canonical="sds011", entity_id="b1", sensor_id="s2")])])
+    res = record(d, led, RULES, recorded_at=T)
+    assert len(res["refused"]) == 1 and led.read_bytes() == before
+
+
+def test_cli_retract_names_the_lines_that_would_go_too(tmp_path, capsys):
+    led = tmp_path / "labels.jsonl"
+    labels.append_batch(led, [line("is_entity", "sps30", entity_id="b1", sensor_id=s) for s in ("s1", "s2")], recorded_at=T)
+    labels.append_batches(led, [[line("is_entity", "bh1750", entity_id="b1", sensor_id=s)] for s in ("s3", "s4")], recorded_at=T)
+    before = led.read_bytes()
+    cmd = lambda n, *more: main(["labels", "add", str(led), "--source", "opensensemap", "--action", "retract",
+                                 "--retracts", str(n), "--reason", "x", "--recorded-at", T, *more])
+    assert cmd(1) == 1 and led.read_bytes() == before
+    err = capsys.readouterr().err
+    assert "seq 2: is_entity sps30 box b1 channel s2" in err and "seq 3" not in err and "--whole-batch" in err
+    assert cmd(3) == 0 and [e.seq for e in labels.load(led).view(as_of=None)] == [1, 2, 4]     # a batch of one
+    assert cmd(1, "--whole-batch") == 0 and [e.seq for e in labels.load(led).view(as_of=None)] == [4]
 
 
 def test_a_refused_item_writes_nothing_and_the_others_are_recorded(tmp_path):
@@ -118,7 +167,7 @@ def test_cli_records_with_a_checked_clock_and_refuses_an_unresolved_one(tmp_path
     monkeypatch.setattr(transport, "http_offset", lambda url, ua: 0.4)           # within 2 minutes
     assert main(["labels", "record", str(dec), "--ledger", str(led), "--source", "opensensemap"]) == 0
     out = capsys.readouterr().out
-    assert "clock local_ok" in out and "recorded no_verdict bme280: seq 1-1 (batch 1)" in out
+    assert "clock local_ok" in out and "recorded no_verdict bme280: seq 1-1 (1 batch)" in out
     assert labels.validate(led) == []
 
 

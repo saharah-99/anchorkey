@@ -230,6 +230,7 @@ def test_the_hdc1080_is_flagged_at_the_highest_reading_it_can_give():
 
 @pytest.mark.parametrize("model, typed, meant, limit", [
     ("SDS011", "µg/cm³", "µg/m³", 999.9),
+    ("SDS011", "um", "µg/m³", 999.9),
     ("BME280", "%RF", "%", 100),
     ("DHT22", "%RH", "%", 99.9),
 ])
@@ -246,16 +247,12 @@ def test_bundled_rules_read_mistyped_units_as_the_units_the_part_has(model, type
     assert stuck.at_range_limit == 3 and len(stuck.kept) == 1    # a channel stuck at the top is flagged
 
 
-# --------------------------------------------------------------------------- #
-# The Paper 3 analysis and the package agree (held capture only).
-# --------------------------------------------------------------------------- #
-@pytest.mark.skipif(not (_CAPTURE / "analyse_step_e.py").is_file(),
-                    reason="data/capture/ is held until Paper 3 ships")
 @pytest.mark.parametrize("model, unit, lo, hi", [
     ("bme280", "°c", -40, 85), ("bme280", "pa", 30000, 110000), ("bme280", "hpa", 300, 1100), ("bme280", "%", 0, 100),
     ("hdc1080", "°c", -40, 125), ("hdc1080", "%", 0, 99.99),
     ("dht22", "°c", -40, 80), ("dht22", "%", 0, 99.9),
     ("dps310", "hpa", 300, 1200), ("dps310", "mbar", 300, 1200),
+    ("ds18b20", "°c", -55, 125), ("am2315", "°c", -40, 125), ("am2315", "%", 0, 99.9),
 ])
 def test_readings_at_either_end_of_a_parts_range_are_flagged(model, unit, lo, hi):
     b = load_source("opensensemap").noise_bound({"sensor_model": model, "unit": unit})
@@ -269,6 +266,11 @@ def test_zero_dust_is_clean_air_not_a_limit():
     assert deadband([{"value": 0.0}], b).at_range_limit == 0
 
 
+# --------------------------------------------------------------------------- #
+# The Paper 3 analysis and the package agree (held capture only).
+# --------------------------------------------------------------------------- #
+@pytest.mark.skipif(not (_CAPTURE / "analyse_step_e.py").is_file(),
+                    reason="data/capture/ is held until Paper 3 ships")
 def test_replay_matches_the_paper3_analysis():
     spec = importlib.util.spec_from_file_location("analyse_step_e", _CAPTURE / "analyse_step_e.py")
     a = importlib.util.module_from_spec(spec)

@@ -69,6 +69,8 @@ WHAT IS CHECKED (at every prefix an `as_of` can see, not just the final file)
     `as_of` falls before that retract would see two contradictory verdicts. So the order a
     correction must follow is enforced: retract first, then re-add. A correction that is only
     valid as a set is recorded with append_batch(): one recorded_at, so no `as_of` sees half.
+    Several independent decisions made together go through append_batches(): one write and one
+    recorded_at too, but each can be withdrawn later without the others.
 
 WARNINGS (warnings(); never errors)
     A misspelling alias (a key- or title-level `same_as a -> b`) that resolves differently from
@@ -76,7 +78,7 @@ WARNINGS (warnings(); never errors)
     whose other channels carry the misspelling. It can be true, so it is shown, not refused.
 
 ONE WRITER AT A TIME
-    Every write (append, append_batch) rewrites the file to a temp copy, flushes it and swaps it
+    Every write (append, append_batch, append_batches) rewrites the file to a temp copy, flushes it and swaps it
     in, so a crash leaves the old ledger or the new one. The file is meant to live in git. Two people appending on two branches both write the next
     `seq` at the end of the file, which git reports as a merge conflict; re-append after merging.
 
@@ -112,6 +114,8 @@ __all__ = [
     "append",
     "export_mapping",
     "append_batch",
+    "append_batches",
+    "withdrawn_by",
     "warnings",
     "EVIDENCE_GRADES",
 ]
@@ -851,8 +855,9 @@ def _serialize(record: Mapping) -> bytes:
     return (json.dumps(record, ensure_ascii=False, separators=(", ", ": ")) + "\n").encode("utf-8")
 
 
-def _write(path: Path, records: list[Mapping], recorded_at, *, batch: bool) -> list[Entry]:
-    """Append `records` as one all-or-nothing write. The ledger as it WOULD be (with exactly the
+def _write(path: Path, records: list[Mapping], recorded_at, *, sizes: list[int] | None) -> list[Entry]:
+    """Append `records` as one all-or-nothing write. `sizes`: how many lines each batch takes, in
+    order (None: no batch stamp). The ledger as it WOULD be (with exactly the
     bytes about to be written) is validated first; then the whole file is written to a temp file,
     flushed to disk and swapped in, so a crash leaves the old ledger or the new one, never part
     of a batch. Finally the file is read back and compared with what was meant."""
@@ -868,11 +873,14 @@ def _write(path: Path, records: list[Mapping], recorded_at, *, batch: bool) -> l
     else:
         ts = _coerce_utc(recorded_at, "recorded_at")
     first = len(existing) + 1
+    stamps = []                                          # each line's batch: the seq of its batch's first line
+    for size in sizes or []:
+        stamps += [first + len(stamps)] * size
     entries, new_lines = [], []
     for i, record in enumerate(records):
         obj = {"seq": first + i, "recorded_at": _fmt_ts(ts), **record}
-        if batch:
-            obj["batch"] = first
+        if sizes is not None:
+            obj["batch"] = stamps[i]
         try:
             entry = Entry.from_record(obj)
         except ValueError as exc:
@@ -905,7 +913,7 @@ def append(path: str | Path, record: Mapping, *, recorded_at: str | datetime | N
     whole existing ledger BEFORE anything is written, so an invalid verdict never lands. The
     write is atomic (see _write); a single line carries no `batch`.
     """
-    return _write(Path(path), [record], recorded_at, batch=False)[0]
+    return _write(Path(path), [record], recorded_at, sizes=None)[0]
 
 
 def append_batch(path: str | Path, records: Iterable[Mapping], *,
@@ -918,7 +926,30 @@ def append_batch(path: str | Path, records: Iterable[Mapping], *,
     records = list(records)
     if not records:
         raise ValueError("append_batch needs at least one record")
-    return _write(Path(path), records, recorded_at, batch=True)
+    return _write(Path(path), records, recorded_at, sizes=[len(records)])
+
+
+def append_batches(path: str | Path, batches: Iterable[Iterable[Mapping]], *,
+                   recorded_at: str | datetime | None = None) -> list[list[Entry]]:
+    """Append several batches in ONE write: all of them or none, one recorded_at, but each with its
+    own `batch` stamp, so one can be retracted later and the others stay. For decisions made
+    together that do not depend on each other, e.g. confirming a part on each of 20 channels."""
+    groups = [list(b) for b in batches]
+    if not groups or not all(groups):
+        raise ValueError("append_batches needs at least one batch, and at least one record in each")
+    flat = iter(_write(Path(path), [r for g in groups for r in g], recorded_at, sizes=[len(g) for g in groups]))
+    return [[next(flat) for _ in g] for g in groups]
+
+
+def withdrawn_by(ledger: Ledger | str | Path, seq: int) -> list[Entry]:
+    """The live lines that retracting line `seq` would withdraw: that line and every other live line
+    of its batch. Empty when `seq` is not a live line."""
+    ledger = ledger if isinstance(ledger, Ledger) else load(ledger)
+    live = {e.seq: e for e in ledger.view(as_of=None)}
+    if seq not in live:
+        return []
+    batch = live[seq].batch
+    return [e for s, e in sorted(live.items()) if s == seq or (batch is not None and e.batch == batch)]
 
 
 def export_mapping(ledger: Ledger | str | Path, *, as_of: str | datetime) -> list[dict]:

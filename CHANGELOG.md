@@ -38,7 +38,10 @@ them under a placeholder).
   refuse each other and a fix in one box that an alias also reaches must be recorded for the
   alias too (the error names the missing line). `append_batch()` records several lines as one
   decision (all or nothing, one `recorded_at`, a `batch` stamp; retracting one line retracts the
-  batch); every write is a flushed temp file swapped in. `labels.warnings()` and
+  batch); `append_batches()` records independent decisions in one write, each withdrawn on its own;
+  `withdrawn_by(ledger, seq)` lists what a retract would take, and `labels add --action retract`
+  refuses to take more than the line it names unless given `--whole-batch`. Every write is a flushed
+  temp file swapped in. `labels.warnings()` and
   `anchorkey labels warnings` list misspelling aliases that resolve differently from their
   canonical somewhere: allowed, shown, never errors.
 - `anchorkey.candidates`: the review queue. A deletion-neighbourhood index proposes every pair
@@ -145,7 +148,8 @@ them under a placeholder).
   evidence. A confirmed channel without readings is no longer asked again, nor is an odd unit on a
   channel the ledger says is another part.
 - `anchorkey labels record DECISIONS --ledger L --source S [--recorded-at TS] [--dry-run]`: records
-  the page's decisions, each item as one batch (all or nothing); an item the ledger refuses is
+  the page's decisions, each item whole or not at all, and each channel as a batch of its own so one
+  can be corrected without the others; an item the ledger refuses is
   reported with the ledger's message and nothing is written for it. The justification, CORRECTION
   or CHANGE and evidence date go into each line's note. Deferred items record nothing; unit
   spellings are printed as the exact rules-file edit, never written. `recorded_at` comes from a
@@ -201,6 +205,9 @@ them under a placeholder).
   DHT22 (only upper humidity limits were there), so a temperature stuck at -140 °C or a pressure sent
   in the wrong unit is flagged and queued. New: a noise bound and range for DPS310 pressure, and
   `%RH` read as `%` on the DHT22. A silver build after this change is a full one.
+- openSenseMap rules: noise bounds and ranges for the DS18B20 and the AM2315, and `um` read as
+  `µg/m³` on the SDS011. The AM2315's humidity limit of 99.9 % comes from observed data; its manual
+  gives none.
 - A typed sensor name or title holding U+2028, U+2029 or U+0085 no longer breaks a store: the first
   pull stored it and every later pull, repair and queue failed reading it back. Files already written
   are valid and read as they are.

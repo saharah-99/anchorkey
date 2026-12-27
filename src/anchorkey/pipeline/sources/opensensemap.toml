@@ -133,12 +133,39 @@ range_min = 300
 range_max = 1200
 source = "Infineon DPS310 datasheet V1.2: pressure precision 1.0 Pa RMS in low power mode (table 7); range 300-1200 hPa (table 3)"
 
-# "μg/cm3" is a typing slip for μg/m3: the SDS011 outputs only μg/m3.
+# "μg/cm3" and "um" are typing slips for μg/m3: the SDS011 outputs only μg/m3.
 [[noise_filter.bound]]
-match = { sensor_model = "sds011", unit = ["μg/cm3", "μg/m3"] }
+match = { sensor_model = "sds011", unit = ["um", "μg/cm3", "μg/m3"] }
 bound = 0.3
 range_max = 999.9
 source = "Nova Fitness SDS011 specification V1.3: resolution 0.3 µg/m³; range 0-999.9 µg/m³"
+
+# The step is the finest resolution (12 bits); a box set to fewer bits reports in coarser steps.
+[[noise_filter.bound]]
+match = { sensor_model = "ds18b20", unit = ["°c", "c°", "oc"] }
+bound = 0.0625
+range_min = -55
+range_max = 125
+source = "Maxim DS18B20 datasheet: 12-bit resolution 0.0625 °C (table 1); range -55 to 125 °C (page 1)"
+
+[[noise_filter.bound]]
+match = { sensor_model = "am2315", unit = ["°c", "c°", "oc"] }
+bound = 0.2
+range_min = -40
+range_max = 125
+source = "Aosong AM2315 product manual: temperature repeatability 0.2 °C; range -40 to 125 °C (table 3)"
+
+# The manual states no humidity maximum. 99.9 is a judgement: the highest value the part has sent,
+# and one channel sat there for hours.
+[[noise_filter.bound]]
+match = { sensor_model = "am2315", unit = "%" }
+bound = 0.1
+range_min = 0
+range_max = 99.9
+source = "Aosong AM2315 product manual: humidity repeatability 0.1 %RH (table 2); range 0 to 99.9 %RH from observed data, not stated in the manual"
+
+# No bound, on purpose: SPS30 (its "precision" is variation between devices, not noise), MiCS-6814
+# (no repeatability given), SMT50 (a resolution for moisture but none for temperature).
 
 # What `anchorkey run` asks for. Daily chunks keep a busy sensor under the API's 10,000-row cap
 # (the busiest sensor-day seen had 3,991 readings). Range rows carry `createdAt` before the

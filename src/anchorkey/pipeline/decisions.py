@@ -10,7 +10,9 @@ The page downloads a `decisions.json` (format anchorkey-decisions/1):
     rules_changes  unit spellings: this typed unit means a unit the part has (a rules change)
     deferred       items the owner chose not to decide now, with a reason
 
-Each item is written as ONE batch (labels.append_batch): all of its lines or none, one recorded_at.
+Each item is written whole or not at all, with one recorded_at (labels.append_batches). Lines that each
+concern one channel get one batch per channel, so a channel can be corrected later without withdrawing
+the others (retracting a line withdraws its batch); any other item is one batch.
 An item the ledger refuses (for example a fix whose alias line is missing) is reported with the
 ledger's own message and nothing is written for it; the other items are still recorded. Rules
 changes are never written: the exact rules-file edit is returned for the owner to review and
@@ -65,6 +67,19 @@ def _lines(item: dict) -> list[dict]:
     return out
 
 
+def _batches(lines: list[dict]) -> list[list[dict]]:
+    """The item's lines, split into what must stand or fall together. When every line names a channel,
+    each channel is a decision of its own: one batch per channel, in order of first appearance (a
+    swap's two lines are about one channel and stay together). A line with a wider scope may need the
+    others (an alias and the fixes it implies), so then the item is one batch."""
+    if not lines or not all(l.get("entity_id") and l.get("sensor_id") for l in lines):
+        return [lines]
+    groups: dict[tuple, list[dict]] = {}
+    for line in lines:
+        groups.setdefault((line["entity_id"], line["sensor_id"]), []).append(line)
+    return list(groups.values())
+
+
 def rules_edits(rules: Rules, changes: list[dict]) -> list[str]:
     """The exact rules-file edit for each unit spelling: which [[noise_filter.bound]] entries' unit
     lists gain the typed spelling. Nothing is written."""
@@ -87,7 +102,7 @@ def rules_edits(rules: Rules, changes: list[dict]) -> list[str]:
 
 def record(decisions, ledger: str | Path, rules: Rules, *, recorded_at: str | dt.datetime,
            dry_run: bool = False) -> dict:
-    """Write each decided item as one batch. Returns what was recorded, refused, deferred and the rules
+    """Write each decided item, all of its lines or none (batches: see _batches). Returns what was recorded, refused, deferred and the rules
     edits to make. With dry_run, everything is checked against a copy and the ledger is not touched."""
     doc = load(decisions)
     ledger = Path(ledger)
@@ -111,11 +126,11 @@ def record(decisions, ledger: str | Path, rules: Rules, *, recorded_at: str | dt
         for item in doc.get("items", []):
             what = {"item": item.get("item"), "kind": item.get("kind"), "keys": item.get("keys")}
             try:
-                entries = labels.append_batch(target, _lines(item), recorded_at=recorded_at)
+                written = labels.append_batches(target, _batches(_lines(item)), recorded_at=recorded_at)
             except (labels.LedgerError, ValueError) as exc:
                 refused.append({**what, "problems": getattr(exc, "problems", [str(exc)])})
                 continue
-            recorded.append({**what, "seqs": [e.seq for e in entries], "batch": entries[0].batch})
+            recorded.append({**what, "seqs": [e.seq for g in written for e in g], "batches": [g[0].batch for g in written]})
         return {"dry_run": dry_run, "recorded": recorded, "refused": refused,
                 "deferred": [{k: d.get(k) for k in ("item", "kind", "keys", "unit", "reason", "deferred_on")}
                              for d in doc.get("deferred", [])],

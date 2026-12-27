@@ -13,7 +13,7 @@ boxes nobody has seen, where the same name can sit on a channel the part cannot 
 whose unit the part does not have start unticked. "Not sure yet" records nothing and the item comes
 back. CORRECTION or CHANGE is worked out (a CHANGE has a date). Lines no answer would write can
 still be written by hand under Advanced. It never writes the ledger: it downloads a
-`decisions.json`, which `anchorkey labels record` checks and writes, one batch per item. A unit
+`decisions.json`, which `anchorkey labels record` checks and writes, each item whole or not at all. A unit
 spelling (this typed unit means a unit the part has) is a rules change, exported apart under
 `rules_changes` (D-107): the typed value is never rewritten.
 
