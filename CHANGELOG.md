@@ -137,6 +137,13 @@ them under a placeholder).
   pull changes an item's id; ones that match no item are shown, not dropped. Work in progress is
   kept per store (the queue's `store_id`, a hash of the store folder), so two stores of one source,
   which ask the same questions, never mix their decisions; opening an item saves it at once.
+- The page asks one question per item and writes the ledger lines from the answer; under each answer
+  it says what that answer saves. Two names are compared by one line for the names; a part is
+  confirmed per channel, with channels whose unit the part does not have unticked at the start.
+  CORRECTION or CHANGE is worked out. Lines no answer would write can be written under Advanced.
+- The queue gives each channel its natural key and, for a part confirmed before, the earlier
+  evidence. A confirmed channel without readings is no longer asked again, nor is an odd unit on a
+  channel the ledger says is another part.
 - `anchorkey labels record DECISIONS --ledger L --source S [--recorded-at TS] [--dry-run]`: records
   the page's decisions, each item as one batch (all or nothing); an item the ledger refuses is
   reported with the ledger's message and nothing is written for it. The justification, CORRECTION

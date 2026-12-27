@@ -6,9 +6,13 @@ The review queue as one self-contained HTML page, for the person who decides (D-
     html = render(build_queue(...))
 
 Opened from disk, with no server and nothing fetched from the network. The page shows the items
-(sortable, filterable), each box's channels with the guard answer, the ledger's warnings and the
-notes, and per item the fields to decide, or a Defer switch with a reason (nothing is recorded; the
-item comes back undecided). It never writes the ledger: it downloads a
+(sortable, filterable) and asks ONE QUESTION per item, each possible answer with what it saves; the
+page writes the ledger lines from the answer. A pair is a question about two names, so its answer is
+one line for the names. A part is confirmed per CHANNEL: a verdict on the name alone would also cover
+boxes nobody has seen, where the same name can sit on a channel the part cannot produce. Channels
+whose unit the part does not have start unticked. "Not sure yet" records nothing and the item comes
+back. CORRECTION or CHANGE is worked out (a CHANGE has a date). Lines no answer would write can
+still be written by hand under Advanced. It never writes the ledger: it downloads a
 `decisions.json`, which `anchorkey labels record` checks and writes, one batch per item. A unit
 spelling (this typed unit means a unit the part has) is a rules change, exported apart under
 `rules_changes` (D-107): the typed value is never rewritten.
@@ -81,26 +85,39 @@ _PAGE = r"""<!DOCTYPE html>
   .agent { padding:6px 10px; border-radius:6px; margin:6px 0; font-size:13px; background:#eef1f6; }
   tr.detail > td { background:#fbfcfe; padding:14px 18px 18px; }
   .why { margin:0 0 10px; }
-  .box { border:1px solid var(--line); border-radius:8px; background:#fff; margin:10px 0; }
-  .box h4 { margin:0; padding:8px 12px; font-size:13px; border-bottom:1px solid var(--line); display:flex; gap:12px; flex-wrap:wrap; }
-  .box table { width:100%; border-collapse:collapse; }
-  .box td, .box th { padding:5px 12px; border-bottom:1px solid #eef0f4; font-size:13px; text-align:left; }
-  .box th { color:var(--muted); font-weight:600; font-size:12px; }
   .g { font-size:12px; padding:1px 7px; border-radius:4px; white-space:nowrap; margin-right:4px; }
   .g.pass { color:var(--pass); background:var(--pass-bg); } .g.mismatch { color:var(--mis); background:var(--mis-bg); }
   .g.unknown { color:var(--unk); background:var(--unk-bg); }
   .note, .warn { padding:6px 10px; border-radius:6px; margin:6px 0; font-size:13px; }
   .note { background:var(--unk-bg); color:var(--unk); }
   .warn { background:var(--mis-bg); color:var(--mis); }
-  fieldset { border:1px solid var(--line); border-radius:8px; padding:10px 12px 12px; margin:12px 0 0; background:#fff; }
-  legend { font-weight:600; font-size:13px; padding:0 6px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:8px 12px; }
   .grid label { display:flex; flex-direction:column; font-size:12px; color:var(--muted); gap:3px; }
   .grid label input, .grid label select { color:var(--ink); }
   .line { border:1px dashed var(--line); border-radius:6px; padding:8px; margin-top:8px; }
   .line .head { display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--muted); margin-bottom:6px; }
   textarea { width:100%; min-height:48px; }
-  .errors { color:var(--mis); font-size:13px; margin-top:6px; }
+  .errors { color:var(--mis); font-size:13px; } .ok { color:var(--pass); font-size:13px; font-weight:600; }
+  .result { margin:10px 0; min-height:19px; }
+  .ask { max-width:980px; } .ask h3 { margin:0 0 6px; font-size:16px; } .ask p { margin:0 0 10px; }
+  .ask .grid { margin:10px 0; }
+  .ask > label { display:flex; flex-direction:column; font-size:12px; color:var(--muted); gap:3px; } .ask textarea { color:var(--ink); }
+  .names { display:flex; gap:12px; flex-wrap:wrap; margin:0 0 10px; }
+  .names > div { flex:1 1 260px; border:1px solid var(--line); border-radius:8px; padding:8px 12px; background:#fff; }
+  .answers { display:grid; gap:6px; }
+  .answer { display:flex; gap:10px; align-items:flex-start; border:1px solid var(--line); border-radius:8px; padding:8px 12px; background:#fff; cursor:pointer; }
+  .answer.on { border-color:var(--accent); background:#eef3fb; } .answer input { margin-top:4px; }
+  .effect { display:block; color:var(--muted); font-size:13px; }
+  details.channels, details.adv { margin-top:10px; } summary { cursor:pointer; font-weight:600; font-size:13px; }
+  .pick { display:flex; gap:8px; margin:8px 0; }
+  .scroll { max-height:420px; overflow:auto; border:1px solid var(--line); border-radius:8px; background:#fff; margin-top:8px; }
+  .scroll table { width:100%; border-collapse:collapse; }
+  .scroll td, .scroll th { padding:5px 10px; border-bottom:1px solid #eef0f4; font-size:13px; text-align:left; }
+  .scroll th { position:sticky; top:0; background:#fff; color:var(--muted); font-size:12px; }
+  .scroll td.num { text-align:right; }
+  .status.info { color:var(--muted); font-style:italic; }
+  tr.item:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .how { margin-bottom:12px; } .how ol { margin:6px 0 0; padding-left:20px; }
   footer { position:fixed; bottom:0; left:0; right:0; background:var(--card); border-top:1px solid var(--line);
            padding:10px 24px; display:flex; gap:12px; align-items:center; }
   footer .spacer { flex:1; }
@@ -116,6 +133,15 @@ _PAGE = r"""<!DOCTYPE html>
   <div id="orphans"></div>
 </header>
 <main>
+  <details class="how">
+    <summary>How this page works</summary>
+    <ol>
+      <li>Click a row. It asks one question; under each answer you see what it saves.</li>
+      <li>Pick an answer and add the evidence. A part is confirmed channel by channel; two names are compared once.</li>
+      <li>Not sure? Choose "Not sure yet" or leave it. Nothing is saved and it comes back next time.</li>
+      <li>Download the file at the bottom. Nothing reaches the ledger until that file is recorded.</li>
+    </ol>
+  </details>
   <div class="controls">
     <input type="search" id="q" placeholder="Filter: key, spelling, box, channel, title">
     <select id="kind"><option value="">All kinds</option></select>
@@ -124,9 +150,8 @@ _PAGE = r"""<!DOCTYPE html>
   </div>
   <table class="items">
     <thead><tr>
-      <th data-sort="rows">Rows</th><th data-sort="kind">Kind</th><th data-sort="keys">Keys</th>
-      <th data-sort="unit">Unit</th><th data-sort="boxes">Boxes</th><th data-sort="channels">Channels</th>
-      <th data-sort="first">First seen</th><th data-sort="last">Last seen</th><th>Why</th><th data-sort="status">Decision</th>
+      <th data-sort="rows">Readings</th><th data-sort="kind">Question</th><th data-sort="keys">Name</th>
+      <th data-sort="boxes">Boxes</th><th data-sort="channels">Channels</th><th data-sort="status">Your answer</th>
     </tr></thead>
     <tbody id="tbody"></tbody>
   </table>
@@ -138,7 +163,7 @@ _PAGE = r"""<!DOCTYPE html>
   <span id="decided"></span>
   <span class="spacer"></span>
   <label class="muted">Continue from a file <input type="file" id="load" accept=".json,application/json"></label>
-  <button id="clear">Clear my edits</button>
+  <button id="clear">Clear my answers</button>
   <button class="primary" id="download">Download decisions.json</button>
 </footer>
 <script type="application/json" id="queue">__DATA__</script>
@@ -148,7 +173,6 @@ const FORMAT = "__FORMAT__";
 const Q = JSON.parse(document.getElementById("queue").textContent);
 const ACTIONS = ["is_entity", "not_an_entity", "same_as", "distinct_from"];
 const SCOPES = ["key", "title", "box", "box+title", "channel"];
-const GRADES = ["", "High", "Medium", "Low"];
 const TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 // ---- tiny DOM helpers: every value goes in as text, never as markup ----
@@ -164,6 +188,56 @@ function el(tag, attrs, ...kids) {
 }
 const day = s => s ? String(s).slice(0, 10) : "";
 const ts = s => s ? String(s).replace(/\.\d{3}Z$/, "Z") : "";
+const plural = (n, w) => n.toLocaleString() + " " + w + (n === 1 ? "" : "s");
+const KIND = {candidate_pair: "Two names", no_verdict: "Part not confirmed", unit_mismatch: "Odd unit",
+              value_range: "Odd values", identity_change: "Label changed"};
+const channelsOf = it => it.boxes.flatMap(b => b.channels.map(c => Object.assign({entity_id: b.entity_id}, c)));
+// A label change is a question only when the model name changed; a new title or unit names no other part.
+const swappable = it => it.kind === "identity_change" && it.keys.length === 2 && it.keys[0] !== it.keys[1];
+const isInfo = it => it.kind === "value_range" || (it.kind === "identity_change" && !swappable(it));
+
+// ---- the questions, their answers and what each answer does ----
+function question(it) {
+  const k = it.keys;
+  if (it.kind === "candidate_pair") return "Are " + k[0] + " and " + k[1] + " the same part?";
+  if (it.kind === "no_verdict") return "Are these channels really a " + k[0] + "?";
+  if (it.kind === "unit_mismatch") return "The rules list no unit " + it.unit + " for a " + k[0] + ". What is going on?";
+  if (swappable(it)) return "The label changed from " + k[0] + " to " + k[1] + ". Was the part swapped?";
+  return "Nothing to decide here.";
+}
+function answers(it) {
+  const k = it.keys, unsure = ["unsure", "Not sure yet", "Saves nothing. The question comes back next time."];
+  if (it.kind === "candidate_pair") return [
+    ["different", "Different parts", "Saves one line: " + k[0] + " and " + k[1] + " are never merged, in any box. It does not confirm any channel."],
+    ["same", "Same part, one name is a misspelling", "Saves one line: every channel with the wrong name counts as the right one, in every box, including boxes pulled later."],
+    unsure];
+  const none = "Saves one line per ticked channel: silver keeps the readings but names no part for them.";
+  if (it.kind === "no_verdict") return [
+    ["yes", "Yes, the ticked channels are a " + k[0], "Saves one line per ticked channel. Unticked channels stay undecided, and new boxes will ask again."],
+    ["other", "No, they are another part", "Saves one line per ticked channel: it counts as the part you name."],
+    ["none", "No, " + k[0] + " is not a part name", none],
+    unsure];
+  if (it.kind === "unit_mismatch") return [
+    ["means", "It is another way to write a unit this part has", "Saves a change to the rules file, for you to apply. The typed unit is never rewritten."],
+    ["other", "The channel is another part", "Saves one line per ticked channel: it counts as the part you name."],
+    ["none", "It is not a " + k[0] + ", and the real part is unknown", none],
+    unsure];
+  if (swappable(it)) return [
+    ["swapped", "Yes, the part was swapped", "Saves two lines: " + k[0] + " before the date, " + k[1] + " from the date on."],
+    ["label", "No, only the label was fixed", "Saves two lines: the channel was a " + k[1] + " all along, also under the old name."],
+    unsure];
+  return [];
+}
+const usesTicks = d => ["yes", "other", "none"].includes(d.answer);
+const defaultTick = (it, answer, c) => answer !== "yes" || c.guard[it.keys[0]] !== "mismatch";
+function setTicks(it, d) {
+  // Every channel gets an explicit tick, so one that a later pull adds is seen to be new.
+  d.ticks = {};
+  for (const c of channelsOf(it)) d.ticks[c.sensor_id] = defaultTick(it, d.answer, c);
+}
+const ticked = (it, d) => channelsOf(it).filter(c => d.ticks[c.sensor_id]);
+// How the ledger wants a typed name: lower case, no spaces, hyphens or underscores (it checks again).
+const asKey = s => (s || "").toLowerCase().replace(/[\s_\-]+/g, "");
 
 // ---- decisions: kept per item id, in local storage ----
 // Decisions are kept under the item id, and each also carries its question (kind, keys, unit), so it
@@ -176,84 +250,172 @@ const SKEY = "anchorkey-decisions|" + Q.source + "|" + (Q.store_id || "no-store-
 let D = {};
 try { D = JSON.parse(localStorage.getItem(SKEY) || "{}"); } catch (e) { D = {}; }
 function save() { try { localStorage.setItem(SKEY, JSON.stringify(D)); } catch (e) {} updateFooter(); }
-let orphans = [];
-function reattach() {
-  // Move each saved decision whose id is not in this queue onto the item asking the same question.
-  const ids = new Set(Q.items.map(it => it.id)), byMatch = {};
-  for (const it of Q.items) byMatch[matchOf(it)] = it;
-  orphans = [];
-  for (const [id, d] of Object.entries(D)) {
-    if (ids.has(id)) continue;
-    const it = d.match && byMatch[matchOf(d.match)];
-    if (it && !D[it.id]) { D[it.id] = d; delete D[id]; }
-    else orphans.push(d.match || {kind: "?", keys: [id]});
-  }
-  const g = document.getElementById("orphans");
-  g.replaceChildren();
-  if (orphans.length) g.append(el("div", {class: "warn"}, orphans.length + " saved decision(s) match no item in this queue " +
-    "(already recorded and no longer asked, or the question changed): " + orphans.map(m => m.kind + " " + m.keys.join("/") + (m.unit ? " " + m.unit : "")).join("; ") +
-    ". They are kept, not lost; check them before recording."));
-}
 
-function seed(it) {
-  // A new decision starts from the queue's proposal (filled in step 4), if any.
-  const p = it.proposal || {};
-  const lines = (p.lines || []).map(l => fromRecord(l));
-  if (!lines.length && p.verdict) lines.push(newLine(it, {action: p.verdict, valid_from: p.valid_from}));
-  return {correction_or_change: p.correction_or_change || "", evidence: p.evidence || "",
-          evidence_accessed: p.evidence_accessed || "", evidence_grade: p.evidence_grade || "",
-          justification: p.justification || "", lines, _valid_from_hint: p.valid_from || "",
-          match: {kind: it.kind, keys: it.keys, unit: it.unit || null}, deferred: null,
-          unit_spelling: it.kind === "unit_mismatch" ? {part: it.keys[0], spelling: it.unit,
-                                                        means: (p.unit_spelling || {}).means || ""} : null};
+function blank(it) {
+  return {v: 2, match: {kind: it.kind, keys: it.keys, unit: it.unit || null}, answer: "", evidence: "", evidence_accessed: "",
+          evidence_grade: "", justification: "", ticks: {}, part: "", right: "", means: "", swapped_at: ts((it.change || {}).first_seen_new),
+          reason: "", lines: [], hint: ""};
 }
-// Opening an item starts its decision from the proposal and saves it at once, so it survives a
-// reload and counts on the footer without an edit.
-function decision(it) { if (!D[it.id]) { D[it.id] = seed(it); save(); } return D[it.id]; }
 function fromRecord(r) {
   const scope = r.sensor_id ? "channel" : r.entity_id ? (r.label ? "box+title" : "box") : r.label ? "title" : "key";
   return {action: r.action || "is_entity", key: r.key || "", canonical: r.canonical || "", other: r.other || "",
           scope, label: r.label || "", entity_id: r.entity_id || "", sensor_id: r.sensor_id || "",
           valid_from: r.valid_from || "", valid_to: r.valid_to || "", note: r.note || ""};
 }
-function newLine(it, over) {
-  return Object.assign({action: "is_entity", key: it.keys[0] || "", canonical: "", other: "", scope: "key",
-                        label: "", entity_id: "", sensor_id: "", valid_from: "", valid_to: "", note: ""}, over || {});
+// Which answer do these ledger lines give? Lines no answer would write are kept as they are ("custom").
+function readLines(it, d, lines) {
+  if (!lines.length) return;
+  const L = lines.map(fromRecord), k = it.keys, one = L[0];
+  const plain = L.every(l => !l.valid_from && !l.valid_to && !l.note);
+  const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  if (it.kind === "candidate_pair") {
+    if (L.every(l => l.action === "is_entity")) {
+      d.hint = "Your saved lines confirmed channels one by one, which does not say whether the two names are one part. Your evidence is kept; please choose an answer.";
+      return;
+    }
+    if (plain && L.length === 1 && one.scope === "key") {
+      if (one.action === "distinct_from" && same([one.key, one.other], k)) { d.answer = "different"; return; }
+      if (one.action === "same_as" && same([one.key, one.canonical], k)) { d.answer = "same"; d.right = one.canonical; return; }
+    }
+  } else if (swappable(it)) {
+    const c = channelsOf(it)[0], here = L.every(l => l.scope === "channel" && l.sensor_id === c.sensor_id && !l.note);
+    const o = L.find(l => l.key === k[0]), n = L.find(l => l.key === k[1]);
+    if (here && L.length === 2 && o && n && n.action === "is_entity" && !n.valid_to && !o.valid_from) {
+      if (o.action === "is_entity" && o.valid_to && o.valid_to === n.valid_from) { d.answer = "swapped"; d.swapped_at = n.valid_from; return; }
+      if (o.action === "same_as" && o.canonical === k[1] && plain) { d.answer = "label"; return; }
+    }
+  } else if (!isInfo(it)) {
+    const known = new Set(channelsOf(it).map(c => c.sensor_id));
+    const a = {is_entity: "yes", same_as: "other", not_an_entity: "none"}[one.action];
+    if (a && !(a === "yes" && it.kind === "unit_mismatch") && plain &&
+        L.every(l => l.action === one.action && l.canonical === one.canonical && l.key === k[0] && l.scope === "channel" && known.has(l.sensor_id))) {
+      d.answer = a; d.part = one.canonical;
+      const on = new Set(L.map(l => l.sensor_id));
+      for (const s of known) d.ticks[s] = on.has(s);
+      return;
+    }
+  }
+  d.answer = "custom"; d.lines = L;
+}
+function seed(it) {
+  // A new decision starts from the queue's proposal, if any, else from earlier evidence for the part.
+  const d = blank(it), p = it.proposal || {}, ev = it.earlier_evidence;
+  for (const f of ["evidence", "evidence_accessed", "evidence_grade", "justification"]) d[f] = p[f] || "";
+  if (p.unit_spelling && p.unit_spelling.means) { d.answer = "means"; d.means = p.unit_spelling.means; }
+  else if ((p.lines || []).length) readLines(it, d, p.lines);
+  else if (p.verdict) {
+    d.answer = {candidate_pair: {distinct_from: "different"}, no_verdict: {is_entity: "yes", not_an_entity: "none"}}[it.kind]?.[p.verdict] || "";
+    if (usesTicks(d)) setTicks(it, d);
+  }
+  if (ev && !d.evidence) {
+    d.evidence = ev.evidence || ""; d.evidence_grade = ev.evidence_grade || ""; d.evidence_accessed = ev.evidence_accessed || "";
+    d.justification = "Same part and evidence as ledger line " + ev.seq + ".";
+  }
+  return d;
+}
+// Opening an item saves its decision at once, so it survives a reload.
+function decision(it) { if (!D[it.id]) { D[it.id] = seed(it); save(); } return D[it.id]; }
+
+// Work saved by the earlier page (lines, no answer): the evidence is kept and the answer read from the lines.
+function upgrade(it, old) {
+  const d = blank(it);
+  for (const f of ["evidence", "evidence_accessed", "evidence_grade", "justification"]) d[f] = old[f] || "";
+  if (old.deferred) { d.answer = "unsure"; d.reason = old.deferred.reason || ""; }
+  else if (old.unit_spelling && old.unit_spelling.means && !(old.lines || []).length) { d.answer = "means"; d.means = old.unit_spelling.means; }
+  else readLines(it, d, old.lines || []);
+  return d;
+}
+function reattach() {
+  // Move each saved decision whose id is not in this queue onto the item asking the same question.
+  const ids = new Set(Q.items.map(it => it.id)), byMatch = {}, orphans = [];
+  for (const it of Q.items) byMatch[matchOf(it)] = it;
+  for (const [id, d] of Object.entries(D)) {
+    if (ids.has(id)) continue;
+    const it = d.match && byMatch[matchOf(d.match)];
+    if (it && !D[it.id]) { D[it.id] = d; delete D[id]; }
+    else orphans.push(d.match || {kind: "?", keys: [id]});
+  }
+  for (const it of Q.items) if (D[it.id] && D[it.id].v !== 2) D[it.id] = upgrade(it, D[it.id]);
+  const g = document.getElementById("orphans");
+  g.replaceChildren();
+  if (orphans.length) g.append(el("div", {class: "warn"}, orphans.length + " saved decision(s) match no item in this queue " +
+    "(already recorded and no longer asked, or the question changed): " + orphans.map(m => (KIND[m.kind] || m.kind) + " " + m.keys.join("/") + (m.unit ? " " + m.unit : "")).join("; ") +
+    ". They are kept in this browser, but they are not in the downloaded file."));
+}
+
+// ---- from an answer to ledger lines ----
+function buildLines(it, d) {
+  const k = it.keys, line = (action, key, over) => Object.assign(fromRecord({action, key}), over || {});
+  const at = c => ({scope: "channel", entity_id: c.entity_id, sensor_id: c.sensor_id});
+  const c0 = channelsOf(it)[0];
+  switch (d.answer) {
+    case "different": return [line("distinct_from", k[0], {other: k[1]})];
+    case "same": return d.right ? [line("same_as", k.find(x => x !== d.right), {canonical: d.right})] : [];
+    case "yes": return ticked(it, d).map(c => line("is_entity", k[0], at(c)));
+    case "other": return ticked(it, d).map(c => line("same_as", k[0], {canonical: asKey(d.part), ...at(c)}));
+    case "none": return ticked(it, d).map(c => line("not_an_entity", k[0], at(c)));
+    case "swapped": return [line("is_entity", k[0], {valid_to: d.swapped_at, ...at(c0)}), line("is_entity", k[1], {valid_from: d.swapped_at, ...at(c0)})];
+    case "label": return [line("same_as", k[0], {canonical: k[1], ...at(c0)}), line("is_entity", k[1], at(c0))];
+    case "custom": return d.lines;
+  }
+  return [];
+}
+// CORRECTION: it was always so. CHANGE: it became so on a date, so some line carries one.
+const correctionOrChange = lines => lines.some(l => l.valid_from || l.valid_to) ? "CHANGE" : "CORRECTION";
+function record(l, d) {
+  const r = {source: Q.source, action: l.action, regime: "user_typed", key: l.key.trim()};
+  if (l.action === "same_as") r.canonical = l.canonical.trim();
+  if (l.action === "distinct_from") r.other = l.other.trim();
+  if (l.scope === "title" || l.scope === "box+title") r.label = l.label;
+  if (["box", "box+title", "channel"].includes(l.scope)) r.entity_id = l.entity_id;
+  if (l.scope === "channel") r.sensor_id = l.sensor_id;
+  if (l.valid_from) r.valid_from = l.valid_from;
+  if (l.valid_to) r.valid_to = l.valid_to;
+  r.evidence = d.evidence.trim();
+  if (d.evidence_grade) r.evidence_grade = d.evidence_grade;
+  if (l.note.trim()) r.note = l.note.trim();
+  return r;
 }
 
 // ---- validation, mirroring what the ledger will check first ----
-const spells = d => !!(d.unit_spelling && d.unit_spelling.means);
-const isDeferred = d => !!(d && d.deferred);
-const hasDecision = d => !!d && !isDeferred(d) && (d.lines.length > 0 || spells(d));
 function problems(it, d) {
   const out = [];
-  if (isDeferred(d)) return d.deferred.reason.trim() ? out : ["say why it is deferred"];
-  if (!hasDecision(d)) return out;
-  if (!d.evidence.trim()) out.push("evidence URL is required");
-  if (d.lines.length && !d.correction_or_change) out.push("say CORRECTION or CHANGE");
-  if (spells(d) && d.unit_spelling.means === d.unit_spelling.spelling) out.push("the spelling already is that unit");
-  d.lines.forEach((l, i) => {
-    const n = "line " + (i + 1) + ": ";
-    if (!l.key.trim()) out.push(n + "key is required");
-    if (l.action === "same_as" && !l.canonical.trim()) out.push(n + "same_as needs the canonical key");
-    if (l.action === "same_as" && l.canonical.trim() === l.key.trim()) out.push(n + "canonical is the key itself");
-    if (l.action === "distinct_from" && !l.other.trim()) out.push(n + "distinct_from needs the other key");
-    if ((l.scope === "title" || l.scope === "box+title") && !l.label.trim()) out.push(n + "a title scope needs the title");
-    if ((l.scope === "box" || l.scope === "box+title" || l.scope === "channel") && !l.entity_id) out.push(n + "choose the box");
-    if (l.scope === "channel" && !l.sensor_id) out.push(n + "choose the channel");
-    for (const f of ["valid_from", "valid_to"]) if (l[f] && !TS.test(l[f])) out.push(n + f + " must look like 2026-12-01T00:00:00Z");
-    if (l.valid_from && l.valid_to && l.valid_from >= l.valid_to) out.push(n + "valid_from must be before valid_to");
-  });
-  if (d.correction_or_change === "CHANGE" && !d.lines.some(l => l.valid_from || l.valid_to))
-    out.push("a CHANGE bounds a verdict in time: give valid_from (and valid_to on the old one)");
+  if (!d || !d.answer || d.answer === "unsure") return out;
+  if (d.answer === "same" && !d.right) out.push("choose which name is right");
+  if (d.answer === "means" && !d.means) out.push("choose the unit it means");
+  if (d.answer === "other" && !asKey(d.part)) out.push("name the part");
+  if (d.answer === "other" && asKey(d.part) === it.keys[0]) out.push("that is the name it already has");
+  if (usesTicks(d) && !ticked(it, d).length) out.push("tick at least one channel");
+  if (d.answer === "swapped" && !TS.test(d.swapped_at)) out.push("the swap date must look like 2026-12-01T00:00:00Z");
+  if (d.answer === "custom") {
+    if (!d.lines.length) out.push("add at least one line");
+    d.lines.forEach((l, i) => {
+      const n = "line " + (i + 1) + ": ";
+      if (!l.key.trim()) out.push(n + "key is required");
+      if (l.action === "same_as" && !l.canonical.trim()) out.push(n + "same_as needs the right name");
+      if (l.action === "same_as" && l.canonical.trim() === l.key.trim()) out.push(n + "the right name is the key itself");
+      if (l.action === "distinct_from" && !l.other.trim()) out.push(n + "distinct_from needs the other name");
+      if ((l.scope === "title" || l.scope === "box+title") && !l.label.trim()) out.push(n + "a title scope needs the title");
+      if (["box", "box+title", "channel"].includes(l.scope) && !l.entity_id) out.push(n + "choose the box");
+      if (l.scope === "channel" && !l.sensor_id) out.push(n + "choose the channel");
+      for (const f of ["valid_from", "valid_to"]) if (l[f] && !TS.test(l[f])) out.push(n + f + " must look like 2026-12-01T00:00:00Z");
+      if (l.valid_from && l.valid_to && l.valid_from >= l.valid_to) out.push(n + "valid_from must be before valid_to");
+    });
+  }
+  if (!d.evidence.trim()) out.push("add the evidence link");
+  if (!d.evidence_accessed) out.push("add the date you opened the evidence");
+  if (!d.evidence_grade) out.push("choose how strong the evidence is");
   return out;
 }
 function status(it) {
   const d = D[it.id];
-  if (isDeferred(d)) return problems(it, d).length ? ["bad", "deferred, no reason"] : ["defer", "deferred"];
-  if (!hasDecision(d)) return ["todo", "undecided"];
-  const what = [d.lines.length ? d.lines.length + " line(s)" : null, spells(d) ? "unit spelling" : null].filter(Boolean).join(" + ");
-  return problems(it, d).length ? ["bad", "incomplete"] : ["done", what];
+  if (!d || !d.answer) return isInfo(it) ? ["info", "for information"] : ["todo", "undecided"];
+  if (d.answer === "unsure") return ["defer", "not sure yet"];
+  if (problems(it, d).length) return ["bad", "incomplete"];
+  const n = buildLines(it, d).length;
+  return ["done", {different: "different parts", same: "same part: " + d.right, yes: plural(n, "channel") + " confirmed",
+    other: plural(n, "channel") + " → " + asKey(d.part), none: plural(n, "channel") + ": no part", means: it.unit + " means " + d.means,
+    swapped: "swapped " + day(d.swapped_at), label: "label fixed", custom: plural(n, "own line")}[d.answer]];
 }
 
 // ---- header ----
@@ -265,161 +427,201 @@ document.getElementById("meta").append(
 const byKind = {};
 for (const it of Q.items) byKind[it.kind] = (byKind[it.kind] || 0) + 1;
 const summary = document.getElementById("summary");
-for (const [k, n] of Object.entries(byKind)) summary.append(el("span", {class: "chip"}, k + ": " + n));
+for (const [k, n] of Object.entries(byKind)) summary.append(el("span", {class: "chip"}, (KIND[k] || k) + ": " + n));
 const vr = Q.value_range || {};
 summary.append(el("span", {class: "chip"}, "value range: " + (vr.fit || 0) + " fit · " + (vr.misfit || 0) + " misfit · " + (vr.unknown || 0) + " unknown"));
 const kindSel = document.getElementById("kind");
-for (const k of Object.keys(byKind)) kindSel.append(el("option", {value: k}, k));
+for (const k of Object.keys(byKind)) kindSel.append(el("option", {value: k}, KIND[k] || k));
 if ((Q.ledger_warnings || []).length) {
   const g = document.getElementById("globalwarn");
   g.append(el("div", {class: "warn"}, Q.ledger_warnings.length + " ledger warning(s): allowed, worth a look. They are shown on the items they concern."));
 }
 
 // ---- table ----
-let sortKey = "rows", sortDir = -1, open = new Set();
-const val = (it, k) => ({rows: it.impact.rows, kind: it.kind, keys: it.keys.join(" "), unit: it.unit || "",
-  boxes: it.impact.boxes, channels: it.impact.channels, first: it.impact.first_seen || "", last: it.impact.last_seen || "",
-  status: status(it)[1]})[k];
+let sortKey = "rows", sortDir = -1, open = new Set(), statusCells = {};
+const val = (it, k) => ({rows: it.impact.rows, kind: KIND[it.kind] || it.kind, keys: it.keys.join(" "), unit: it.unit || "",
+  boxes: it.impact.boxes, channels: it.impact.channels, status: status(it)[1]})[k];
 document.querySelectorAll("th[data-sort]").forEach(th => th.addEventListener("click", () => {
-  const k = th.dataset.sort; sortDir = (sortKey === k) ? -sortDir : (k === "rows" ? -1 : 1); sortKey = k; draw();
+  const k = th.dataset.sort; sortDir = (sortKey === k) ? -sortDir : (["rows", "boxes", "channels"].includes(k) ? -1 : 1); sortKey = k; draw();
 }));
 for (const id of ["q", "kind", "undecided"]) document.getElementById(id).addEventListener("input", draw);
 
 function matches(it, q) {
   if (!q) return true;
-  const hay = [it.kind, it.why, ...it.keys, it.unit || "", ...it.impact.spellings, ...it.impact.titles, ...it.impact.units,
+  const hay = [KIND[it.kind], it.why, ...it.keys, it.unit || "", ...it.impact.spellings, ...it.impact.titles, ...it.impact.units,
     ...it.boxes.flatMap(b => [b.entity_id, ...b.channels.flatMap(c => [c.sensor_id, c.title || "", c.model || ""])])].join(" ").toLowerCase();
   return q.toLowerCase().split(/\s+/).every(w => hay.includes(w));
 }
+function drawStatus(it) {
+  const [cls, txt] = status(it), cell = statusCells[it.id];
+  if (cell) cell.replaceChildren(el("span", {class: "status " + cls}, txt));
+}
 function draw() {
   const q = document.getElementById("q").value.trim(), kind = kindSel.value, und = document.getElementById("undecided").checked;
-  const rows = Q.items.filter(it => (!kind || it.kind === kind) && matches(it, q) && (!und || status(it)[0] !== "done"));
+  const rows = Q.items.filter(it => (!kind || it.kind === kind) && matches(it, q) && (!und || !["done", "info"].includes(status(it)[0])));
   rows.sort((a, b) => { const x = val(a, sortKey), y = val(b, sortKey); return (x < y ? -1 : x > y ? 1 : 0) * sortDir; });
-  const tb = document.getElementById("tbody"); tb.replaceChildren();
+  const tb = document.getElementById("tbody"); tb.replaceChildren(); statusCells = {};
   for (const it of rows) {
-    const [cls, txt] = status(it);
-    tb.append(el("tr", {class: "item", onclick: () => {
-        if (open.has(it.id)) open.delete(it.id); else { open.add(it.id); decision(it); }   // status right on this draw
-        draw(); }},
-      el("td", {class: "num"}, it.impact.rows.toLocaleString()), el("td", {}, el("span", {class: "kind"}, it.kind)),
-      el("td", {}, it.keys.join(" ↔ ")), el("td", {}, it.unit || ""), el("td", {class: "num"}, it.impact.boxes),
-      el("td", {class: "num"}, it.impact.channels), el("td", {}, day(it.impact.first_seen)), el("td", {}, day(it.impact.last_seen)),
-      el("td", {}, it.why, (it.warnings || []).length ? el("span", {class: "g mismatch", style: "margin-left:6px"}, "⚠ " + it.warnings.length) : null),
-      el("td", {}, el("span", {class: "status " + cls}, txt))));
-    if (open.has(it.id)) tb.append(el("tr", {class: "detail"}, el("td", {colspan: 10}, detail(it))));
+    statusCells[it.id] = el("td", {});
+    const toggle = () => { if (open.has(it.id)) open.delete(it.id); else { open.add(it.id); decision(it); } draw(); };
+    tb.append(el("tr", {class: "item", tabindex: "0", "aria-expanded": open.has(it.id) ? "true" : "false", onclick: toggle,
+                        onkeydown: e => { if (e.key === "Enter") toggle(); }},
+      el("td", {class: "num"}, it.impact.rows.toLocaleString()), el("td", {}, el("span", {class: "kind"}, KIND[it.kind] || it.kind)),
+      el("td", {}, it.keys.join(" ↔ "), it.unit ? el("span", {class: "muted"}, " · " + it.unit) : null,
+        (it.warnings || []).length ? el("span", {class: "g mismatch", style: "margin-left:6px"}, "⚠ " + it.warnings.length) : null),
+      el("td", {class: "num"}, it.impact.boxes), el("td", {class: "num"}, it.impact.channels), statusCells[it.id]));
+    drawStatus(it);
+    if (open.has(it.id)) {
+      const cell = el("td", {colspan: 6});
+      drawDetail(it, cell);
+      tb.append(el("tr", {class: "detail"}, cell));
+    }
   }
   document.getElementById("count").textContent = rows.length + " of " + Q.items.length + " items";
 }
 
-function detail(it) {
-  const wrap = el("div", {});
-  wrap.append(el("p", {class: "why"}, it.why));
-  if (it.change) wrap.append(el("p", {class: "muted"}, "Old identity last confirmed ", ts(it.change.last_confirmed_old) || "unknown",
-    "; new identity first seen ", ts(it.change.first_seen_new) || "unknown", ". Readings in between keep the old identity, flagged."));
-  for (const w of it.warnings || []) wrap.append(el("div", {class: "warn"}, "Ledger warning: " + w));
-  const pr = it.proposal || {};
-  if (pr.no_primary_source) wrap.append(el("div", {class: "agent"}, "Step 4: no primary source found. " + (pr.justification || "")));
-  else if (pr.justification) wrap.append(el("div", {class: "agent"}, "Step 4 proposal (" + (pr.evidence_grade || "no grade") + "): " + pr.justification));
-  const imp = it.impact;
-  wrap.append(el("p", {class: "muted"}, "Spellings: " + (imp.spellings.join(", ") || "—") + " · titles: " + (imp.titles.join(", ") || "—") +
-    " · units: " + (imp.units.join(", ") || "—")));
-  for (const b of it.boxes) {
-    const parts = Object.keys(b.suggested_scope);
-    const t = el("table", {}, el("tr", {}, el("th", {}, "Channel"), el("th", {}, "Typed"), el("th", {}, "Title"),
-      el("th", {}, "Unit"), el("th", {}, "Rows"), el("th", {}, "Guard (can the part produce this unit?)")));
-    for (const c of b.channels) t.append(el("tr", {}, el("td", {}, el("code", {}, c.sensor_id)), el("td", {}, c.model || "—"),
-      el("td", {}, c.title || "—"), el("td", {}, c.unit || "—"), el("td", {class: "num"}, c.rows.toLocaleString()),
-      el("td", {}, parts.map(p => el("span", {class: "g " + c.guard[p], title: "as " + p}, p + ": " + c.guard[p])))));
-    const box = el("div", {class: "box"}, el("h4", {}, el("span", {}, "Box ", el("code", {}, b.entity_id)),
-      el("span", {class: "muted"}, "suggested scope: " + parts.map(p => p + " → " + b.suggested_scope[p]).join(", "))), t);
-    for (const n of b.notes) box.append(el("div", {class: "note"}, n));
-    wrap.append(box);
-  }
-  wrap.append(form(it));
-  return wrap;
-}
-
+// ---- one item: the question, the answers, the evidence, then the channels ----
 function field(labelText, input) { return el("label", {}, labelText, input); }
-function bind(input, obj, key, redraw) {
-  input.value = obj[key] || "";
-  input.addEventListener("input", () => { obj[key] = input.value; save(); if (redraw) draw(); else refreshErrors(); });
-  return input;
+const sel = (opts, cur) => { const s = el("select", {}); for (const [v, t] of opts) s.append(el("option", {value: v}, t)); s.value = cur || ""; return s; };
+
+function drawDetail(it, cell) {
+  const d = decision(it), again = () => { save(); drawStatus(it); drawDetail(it, cell); };
+  const foot = el("div", {class: "result"});
+  const refresh = () => { save(); drawStatus(it); drawResult(it, d, foot); };
+  const bind = (input, obj, key) => { input.value = obj[key] || ""; input.addEventListener("input", () => { obj[key] = input.value; refresh(); }); return input; };
+  const wrap = el("div", {class: "ask"});
+
+  for (const w of it.warnings || []) wrap.append(el("div", {class: "warn"}, "Ledger warning: " + w));
+  wrap.append(el("h3", {}, question(it)));
+  if (it.kind === "candidate_pair") wrap.append(names(it));
+  else if (!swappable(it)) wrap.append(el("p", {class: "muted"}, it.why));
+  if (it.kind === "value_range") wrap.append(el("p", {}, "The part name may well be right: the values or the unit are not. The readings stay in silver, flagged. No answer is needed."));
+  else if (isInfo(it)) wrap.append(el("p", {}, "The model name is the same; only the title or unit changed."));
+  if (swappable(it)) wrap.append(el("p", {class: "muted"}, "The old label was last seen " + (ts(it.change.last_confirmed_old) || "at an unknown time") +
+    ", the new one first " + (ts(it.change.first_seen_new) || "at an unknown time") + "."));
+  const pr = it.proposal || {};
+  if (pr.no_primary_source) wrap.append(el("div", {class: "agent"}, "Prepared for you: no primary source found. " + (pr.justification || "")));
+  else if (pr.justification) wrap.append(el("div", {class: "agent"}, "Prepared for you (" + (pr.evidence_grade || "no grade") + "): " + pr.justification));
+  if (d.hint) wrap.append(el("div", {class: "note"}, d.hint));
+
+  if (d.answer === "custom") wrap.append(advanced(it, d, bind, refresh, again));
+  else if (!isInfo(it)) {
+    const group = el("div", {class: "answers", role: "radiogroup", "aria-label": question(it)});
+    for (const [v, label, effect] of answers(it)) {
+      const r = el("input", {type: "radio", name: "a-" + it.id, value: v});
+      r.checked = d.answer === v;
+      r.addEventListener("change", () => { d.answer = v; d.hint = ""; if (usesTicks(d)) setTicks(it, d); again(); });
+      group.append(el("label", {class: "answer" + (r.checked ? " on" : "")}, r, el("span", {}, el("b", {}, label), el("span", {class: "effect"}, effect))));
+    }
+    wrap.append(group);
+  }
+  const more = el("div", {class: "grid"});
+  if (d.answer === "same") more.append(field("Which name is right?", bind(sel([["", "Choose"], ...it.keys.map(k => [k, k])]), d, "right")));
+  if (d.answer === "other") more.append(field("Which part is it?", bind(el("input", {placeholder: "e.g. bme280"}), d, "part")));
+  if (d.answer === "means") more.append(field("It means the unit", bind(sel([["", "Choose"], ...(it.part_units || []).map(u => [u, u])]), d, "means")));
+  if (d.answer === "swapped") more.append(field("Swapped at (UTC)", bind(el("input", {placeholder: "2026-12-01T00:00:00Z"}), d, "swapped_at")));
+  if (d.answer === "unsure") more.append(field("Why? (optional)", bind(el("input", {placeholder: "e.g. no primary source found"}), d, "reason")));
+  if (more.children.length) wrap.append(more);
+
+  if (d.answer && d.answer !== "unsure") {
+    if (it.earlier_evidence && d.evidence === it.earlier_evidence.evidence) wrap.append(el("div", {class: "agent"},
+      "Evidence filled in from ledger line " + it.earlier_evidence.seq + ", where you confirmed this part before. Change it if it does not cover these channels."));
+    wrap.append(el("div", {class: "grid"},
+      field("Evidence link (manufacturer first)", bind(el("input", {type: "url", placeholder: "https://"}), d, "evidence")),
+      field("Date you opened it", bind(el("input", {type: "date"}), d, "evidence_accessed")),
+      field("How strong is it?", bind(sel([["", "Choose"], ["High", "High: the manufacturer says so"], ["Medium", "Medium: a copy or a seller says so"],
+        ["Low", "Low: inferred"]]), d, "evidence_grade"))),
+      field("Why, in one line", bind(el("textarea", {}), d, "justification")));
+  }
+  wrap.append(foot);
+  wrap.append(channelTable(it, d, refresh, again));
+  if (d.answer !== "custom") wrap.append(el("details", {class: "adv"}, el("summary", {}, "Advanced"),
+    el("p", {class: "muted"}, "For rare cases, such as a verdict with an end date. You write the ledger lines yourself, starting from the answer above."),
+    el("button", {onclick: () => { d.lines = buildLines(it, d); d.answer = "custom"; again(); }}, "Write the ledger lines myself")));
+  cell.replaceChildren(wrap);
+  drawResult(it, d, foot);
 }
-let refreshErrors = () => {};
-function form(it) {
-  const d = decision(it);
-  const fs = el("fieldset", {onclick: e => e.stopPropagation()}, el("legend", {}, "Your decision"));
-  const sel = (opts, cur) => { const s = el("select", {}); for (const o of opts) s.append(el("option", {value: o}, o || "—")); s.value = cur || ""; return s; };
-  const deferBox = el("input", {type: "checkbox"});
-  deferBox.checked = isDeferred(d);
-  deferBox.addEventListener("change", () => {
-    d.deferred = deferBox.checked ? {reason: (d.deferred_reason_draft || ""), at: new Date().toISOString().slice(0, 10)} : null;
-    save(); draw(); });
-  const deferRow = el("div", {class: "line"}, el("label", {}, deferBox, " Defer: not deciding this one now. It records nothing in the ledger, ",
-    "the proposal below stays but is not used, and the item comes back undecided in the next queue."));
-  if (isDeferred(d)) {
-    const reason = el("input", {placeholder: "why (e.g. no primary source found)", style: "width:100%"});
-    reason.value = d.deferred.reason;
-    reason.addEventListener("input", () => { d.deferred.reason = reason.value; d.deferred_reason_draft = reason.value; save(); refreshErrors(); });
-    deferRow.append(field("Reason (required)", reason));
+function names(it) {
+  // Side by side, what each name is used for: often enough to tell two parts apart.
+  const out = el("div", {class: "names"});
+  for (const k of it.keys) {
+    const cs = channelsOf(it).filter(c => c.key === k), units = {};
+    for (const c of cs) units[c.unit || "no unit"] = (units[c.unit || "no unit"] || 0) + 1;
+    out.append(el("div", {}, el("b", {}, k), " " + plural(cs.length, "channel") + ", " + plural(cs.reduce((n, c) => n + c.rows, 0), "reading"),
+      el("div", {class: "muted"}, Object.entries(units).sort((a, b) => b[1] - a[1]).map(([u, n]) => u + " × " + n).join(" · "))));
   }
-  fs.append(deferRow);
-  fs.append(el("div", {class: "grid"},
-    field("Correction or change", bind(sel(["", "CORRECTION", "CHANGE"], d.correction_or_change), d, "correction_or_change")),
-    field("Evidence URL (manufacturer first)", bind(el("input", {type: "url", placeholder: "https://"}), d, "evidence")),
-    field("Evidence accessed", bind(el("input", {type: "date"}), d, "evidence_accessed")),
-    field("Evidence grade", bind(sel(GRADES, d.evidence_grade), d, "evidence_grade"))));
-  fs.append(field("Justification (one line)", bind(el("textarea", {}), d, "justification")));
-  if (d._valid_from_hint) fs.append(el("p", {class: "muted"}, "Proposed valid_from from the identity timeline: ", el("code", {}, ts(d._valid_from_hint))));
-  if (it.kind === "unit_mismatch") {
-    if (!d.unit_spelling) d.unit_spelling = {part: it.keys[0], spelling: it.unit, means: ""};
-    const u = d.unit_spelling, means = sel([""].concat(it.part_units || []), u.means);
-    fs.append(el("div", {class: "line"},
-      el("div", {class: "head"}, "Unit spelling (a rules change, not a ledger line)"),
-      el("p", {class: "muted", style: "margin:0 0 6px"}, "The typed unit stays as the box owner wrote it. If this spelling means a unit the part ",
-        "already has, say which: the rules' unit list for ", el("code", {}, u.part), " gains ", el("code", {}, u.spelling),
-        ", and silver is rebuilt in full."),
-      el("div", {class: "grid"},
-        field("Part", el("input", {value: u.part, disabled: true})),
-        field("Typed spelling (its key)", el("input", {value: u.spelling, disabled: true})),
-        field("Means the unit", bind(means, u, "means", true)))));
+  return out;
+}
+function drawResult(it, d, foot) {
+  foot.replaceChildren();
+  if (!d.answer) return;
+  const bad = problems(it, d);
+  if (bad.length) { foot.append(el("div", {class: "errors"}, "Still needed: " + bad.join("; ") + ".")); return; }
+  const lines = buildLines(it, d);
+  const left = usesTicks(d) ? channelsOf(it).length - lines.length : 0;
+  foot.append(el("div", {class: "ok"}, d.answer === "unsure" ? "Nothing will be saved for this one." :
+    d.answer === "means" ? "Will save 1 rules change." : "Will save " + plural(lines.length, "ledger line") + (left ? "; " + plural(left, "channel") + " left undecided" : "") + "."));
+}
+function channelTable(it, d, refresh, again) {
+  const cs = channelsOf(it), pick = usesTicks(d), pair = it.kind === "candidate_pair";
+  const check = c => {
+    if (pair) return c.key;
+    const k = it.keys[it.keys.length - 1], g = c.guard[k];
+    return el("span", {class: "g " + g}, g === "pass" ? "unit fits" : g === "mismatch" ? "a " + k + " has no unit " + (c.unit || "(none)") : "not checked: the rules list no units for " + k);
+  };
+  const t = el("table", {}, el("tr", {}, pick ? el("th", {}, "Use") : null, ...["Box", "Channel", "Title", "Unit", "Typed as", "Readings", pair ? "Name" : "Unit check"].map(h => el("th", {}, h))));
+  for (const c of cs) {
+    let box = null;
+    if (pick) {
+      box = el("input", {type: "checkbox", "aria-label": "Use channel " + c.sensor_id});
+      box.checked = !!d.ticks[c.sensor_id];
+      box.addEventListener("change", () => { d.ticks[c.sensor_id] = box.checked; refresh(); });
+    }
+    const fresh = pick && !(c.sensor_id in d.ticks);
+    t.append(el("tr", {}, pick ? el("td", {}, box) : null, el("td", {}, el("code", {title: c.entity_id}, c.entity_id.slice(0, 8))),
+      el("td", {}, el("code", {title: c.sensor_id}, c.sensor_id.slice(-6))), el("td", {}, c.title || "—"), el("td", {}, c.unit || "—"),
+      el("td", {}, c.model || "—"), el("td", {class: "num"}, c.rows.toLocaleString()),
+      el("td", {}, check(c), fresh ? el("span", {class: "g unknown"}, "new since you answered") : null)));
   }
-  const linesBox = el("div", {});
-  const errs = el("div", {class: "errors"});
-  refreshErrors = () => { errs.replaceChildren(...problems(it, d).map(p => el("div", {}, p))); updateFooter(); };
-  const boxes = it.boxes.map(b => b.entity_id);
+  const all = v => () => { for (const c of cs) d.ticks[c.sensor_id] = v; again(); };
+  const out = el("details", {class: "channels"}, el("summary", {}, plural(cs.length, "channel") + " in " + plural(it.boxes.length, "box").replace(/boxs$/, "boxes")),
+    pick && cs.some(c => c.guard[it.keys[0]] === "unknown") ? el("div", {class: "note"}, "The rules list no units for " + it.keys[0] +
+      ", so nothing was unticked for you. Untick any channel the part cannot measure.") : null,
+    pick ? el("div", {class: "pick"}, el("button", {onclick: all(true)}, "Tick all"), el("button", {onclick: all(false)}, "Untick all")) : null,
+    el("div", {class: "scroll"}, t));
+  for (const b of it.boxes) for (const n of b.notes || []) out.append(el("div", {class: "note"}, "Box " + b.entity_id.slice(0, 8) + ": " + n));
+  // Folded for a pair (the answer is about the names); open where ticks decide what is saved.
+  out.open = d.unfolded !== undefined ? d.unfolded : !pair;
+  out.addEventListener("toggle", () => { if (out.isConnected) d.unfolded = out.open; });
+  return out;
+}
+const SCOPE_HELP = [["key", "every channel typed with this name, in every box, including boxes pulled later"], ["title", "every channel with this name and this title, in every box"],
+  ["box", "every channel with this name in one box"], ["box+title", "the channels with this name and title in one box"], ["channel", "one channel"]];
+function advanced(it, d, bind, refresh, again) {
+  const boxes = it.boxes.map(b => b.entity_id), opts = a => a.map(x => [x, x || "—"]);
   const chansOf = box => (it.boxes.find(b => b.entity_id === box) || {channels: []}).channels.map(c => c.sensor_id);
-  function drawLines() {
-    linesBox.replaceChildren();
-    d.lines.forEach((l, i) => {
-      const scopeSel = sel(SCOPES, l.scope), act = sel(ACTIONS, l.action);
-      const boxSel = sel([""].concat(boxes), l.entity_id), chSel = sel([""].concat(chansOf(l.entity_id)), l.sensor_id);
-      const g = el("div", {class: "grid"},
-        field("Action", bind(act, l, "action", false)), field("Key", bind(el("input", {}), l, "key")),
-        l.action === "same_as" ? field("Canonical key", bind(el("input", {}), l, "canonical")) : null,
-        l.action === "distinct_from" ? field("Other key", bind(el("input", {}), l, "other")) : null,
-        field("Scope", bind(scopeSel, l, "scope")),
-        (l.scope === "title" || l.scope === "box+title") ? field("Title", bind(el("input", {}), l, "label")) : null,
-        ["box", "box+title", "channel"].includes(l.scope) ? field("Box", bind(boxSel, l, "entity_id")) : null,
-        l.scope === "channel" ? field("Channel", bind(chSel, l, "sensor_id")) : null,
-        field("valid_from (UTC, optional)", bind(el("input", {placeholder: "2026-12-01T00:00:00Z"}), l, "valid_from")),
-        field("valid_to (UTC, exclusive)", bind(el("input", {placeholder: "2026-12-01T00:00:00Z"}), l, "valid_to")),
-        field("Note", bind(el("input", {}), l, "note")));
-      for (const s of [act, scopeSel, boxSel]) s.addEventListener("change", drawLines);
-      linesBox.append(el("div", {class: "line"}, el("div", {class: "head"}, "Ledger line " + (i + 1),
-        el("button", {onclick: () => { d.lines.splice(i, 1); save(); drawLines(); }}, "Remove")), g));
-    });
-    refreshErrors();
-  }
-  drawLines();
-  fs.append(linesBox, el("div", {style: "display:flex; gap:8px; margin-top:8px; flex-wrap:wrap"},
-    el("button", {onclick: () => { d.lines.push(newLine(it)); save(); drawLines(); }}, "+ Line"),
-    el("button", {onclick: () => {
-      for (const b of it.boxes) for (const c of b.channels)
-        d.lines.push(newLine(it, {key: (c.model || "").toLowerCase().replace(/\s+/g, "") || it.keys[0],
-                                  scope: "channel", entity_id: b.entity_id, sensor_id: c.sensor_id}));
-      save(); drawLines(); }}, "+ One line per listed channel")), errs);
-  return fs;
+  const out = el("div", {}, el("p", {}, "You are writing the ledger lines yourself. What each scope covers:"),
+    el("ul", {class: "muted"}, SCOPE_HELP.map(([s, h]) => el("li", {}, el("b", {}, s), ": " + h))));
+  d.lines.forEach((l, i) => {
+    const act = bind(sel(opts(ACTIONS)), l, "action"), scope = bind(sel(opts(SCOPES)), l, "scope"), box = bind(sel(opts(["", ...boxes])), l, "entity_id");
+    for (const s of [act, scope, box]) s.addEventListener("change", again);
+    out.append(el("div", {class: "line"}, el("div", {class: "head"}, "Ledger line " + (i + 1),
+      el("button", {onclick: () => { d.lines.splice(i, 1); again(); }}, "Remove")), el("div", {class: "grid"},
+      field("Action", act), field("Name (key)", bind(el("input", {}), l, "key")),
+      l.action === "same_as" ? field("Right name", bind(el("input", {}), l, "canonical")) : null,
+      l.action === "distinct_from" ? field("Other name", bind(el("input", {}), l, "other")) : null,
+      field("Scope", scope),
+      (l.scope === "title" || l.scope === "box+title") ? field("Title", bind(el("input", {}), l, "label")) : null,
+      ["box", "box+title", "channel"].includes(l.scope) ? field("Box", box) : null,
+      l.scope === "channel" ? field("Channel", bind(sel(opts(["", ...chansOf(l.entity_id)])), l, "sensor_id")) : null,
+      field("True from (UTC, optional)", bind(el("input", {placeholder: "2026-12-01T00:00:00Z"}), l, "valid_from")),
+      field("True until (UTC, optional)", bind(el("input", {placeholder: "2026-12-01T00:00:00Z"}), l, "valid_to")),
+      field("Note", bind(el("input", {}), l, "note")))));
+  });
+  out.append(el("div", {class: "pick"},
+    el("button", {onclick: () => { d.lines.push(fromRecord({key: it.keys[0]})); again(); }}, "Add a line"),
+    el("button", {onclick: () => { if (!d.lines.length || confirm("Drop the lines you wrote for this item?")) { d.lines = []; d.answer = ""; again(); } }}, "Back to the question")));
+  return out;
 }
 
 // ---- missing keys ----
@@ -435,76 +637,81 @@ if (mk.length) {
 }
 
 // ---- export, import, footer ----
-function record(l, d) {
-  const r = {source: Q.source, action: l.action, regime: "user_typed", key: l.key.trim()};
-  if (l.action === "same_as") r.canonical = l.canonical.trim();
-  if (l.action === "distinct_from") r.other = l.other.trim();
-  if (l.scope === "title" || l.scope === "box+title") r.label = l.label;
-  if (["box", "box+title", "channel"].includes(l.scope)) r.entity_id = l.entity_id;
-  if (l.scope === "channel") r.sensor_id = l.sensor_id;
-  if (l.valid_from) r.valid_from = l.valid_from;
-  if (l.valid_to) r.valid_to = l.valid_to;
-  r.evidence = d.evidence.trim();
-  if (d.evidence_grade) r.evidence_grade = d.evidence_grade;
-  if (l.note.trim()) r.note = l.note.trim();
-  return r;
+const answered = () => Q.items.filter(it => (D[it.id] || {}).answer);
+function exportDoc() {
+  const items = [], rules_changes = [], deferred = [], today = new Date().toISOString();
+  for (const it of answered()) {
+    const d = D[it.id], base = {item: it.id, kind: it.kind, keys: it.keys, unit: it.unit || null};
+    if (d.answer === "unsure") deferred.push({...base, reason: d.reason.trim() || "not sure yet", deferred_on: today.slice(0, 10)});
+    else if (d.answer === "means") rules_changes.push({item: it.id, change: "unit_spelling", field: "unit", part: it.keys[0], spelling: it.unit, unit: it.unit,
+      means: d.means, evidence: d.evidence.trim(), evidence_grade: d.evidence_grade || null, evidence_accessed: d.evidence_accessed || null, justification: d.justification.trim()});
+    else {
+      const lines = buildLines(it, d);
+      items.push({...base, correction_or_change: correctionOrChange(lines), justification: d.justification.trim(),
+                  evidence_accessed: d.evidence_accessed || null, lines: lines.map(l => record(l, d))});
+    }
+  }
+  return {format: FORMAT, source: Q.source, queue_as_of: Q.as_of, ledger_sha256: Q.ledger_sha256, written_at: today, items, rules_changes, deferred};
 }
-function decided() { return Q.items.filter(it => hasDecision(D[it.id])); }
 function updateFooter() {
-  const ds = decided(), df = Q.items.filter(it => isDeferred(D[it.id]));
-  const bad = ds.concat(df).filter(it => problems(it, D[it.id]).length);
-  document.getElementById("decided").textContent = ds.length + " item(s) decided, " + df.length + " deferred" +
-    (bad.length ? ", " + bad.length + " incomplete" : "");
-  document.getElementById("download").disabled = !(ds.length + df.length) || bad.length > 0;
+  const as = answered(), bad = as.filter(it => problems(it, D[it.id]).length), n = {};
+  const add = (k, x) => { n[k] = (n[k] || 0) + x; };
+  for (const it of as) if (!bad.includes(it)) {
+    const d = D[it.id], lines = buildLines(it, d).length;
+    if (d.answer === "different") add("pairs different", 1); else if (d.answer === "same") add("pairs the same", 1);
+    else if (d.answer === "yes") add("channels confirmed", lines); else if (d.answer === "other") add("channels given another part", lines);
+    else if (d.answer === "none") add("channels with no part", lines); else if (d.answer === "means") add("unit spellings", 1);
+    else if (d.answer === "swapped" || d.answer === "label") add("label changes", 1); else if (d.answer === "custom") add("own ledger lines", lines);
+    else if (d.answer === "unsure") add("not sure", 1);
+  }
+  const asked = Q.items.filter(it => !isInfo(it)).length, done = as.filter(it => !isInfo(it) && !bad.includes(it)).length;
+  document.getElementById("decided").textContent = done + " of " + asked + " questions answered" +
+    (Object.keys(n).length ? ": " + Object.entries(n).map(([k, x]) => x.toLocaleString() + " " + k).join(", ") : "") + "." +
+    (bad.length ? " Incomplete: " + bad.map(it => it.keys.join("/")).join(", ") + "." : "");
+  document.getElementById("download").disabled = !as.length || bad.length > 0;
 }
 document.getElementById("download").addEventListener("click", () => {
-  const items = decided().filter(it => D[it.id].lines.length).map(it => { const d = D[it.id]; return {item: it.id, kind: it.kind, keys: it.keys,
-    correction_or_change: d.correction_or_change, justification: d.justification.trim(),
-    evidence_accessed: d.evidence_accessed || null, lines: d.lines.map(l => record(l, d))}; });
-  const rules_changes = decided().filter(it => spells(D[it.id])).map(it => { const d = D[it.id], u = d.unit_spelling;
-    return {item: it.id, change: "unit_spelling", field: "unit", part: u.part, spelling: u.spelling, means: u.means,
-            evidence: d.evidence.trim(), evidence_grade: d.evidence_grade || null, evidence_accessed: d.evidence_accessed || null,
-            justification: d.justification.trim()}; });
-  const deferred = Q.items.filter(it => isDeferred(D[it.id])).map(it => ({item: it.id, kind: it.kind, keys: it.keys,
-    unit: it.unit || null, reason: D[it.id].deferred.reason.trim(), deferred_on: D[it.id].deferred.at}));
-  for (const x of items) x.unit = Q.items.find(it => it.id === x.item).unit || null;
-  for (const x of rules_changes) x.unit = x.spelling;
-  const out = {format: FORMAT, source: Q.source, queue_as_of: Q.as_of, ledger_sha256: Q.ledger_sha256,
-               written_at: new Date().toISOString(), items, rules_changes, deferred};
-  const a = el("a", {href: URL.createObjectURL(new Blob([JSON.stringify(out, null, 1) + "\n"], {type: "application/json"})),
+  const a = el("a", {href: URL.createObjectURL(new Blob([JSON.stringify(exportDoc(), null, 1) + "\n"], {type: "application/json"})),
                      download: "decisions-" + Q.source + ".json"});
   document.body.append(a); a.click(); a.remove();
 });
+function importDoc(doc) {
+  // A question in the file replaces the answer here; every other answer stays.
+  const byMatch = {}, byId = {};
+  for (const it of Q.items) { byMatch[matchOf(it)] = it; byId[it.id] = it; }
+  const missed = [];
+  const place = (x, q) => {
+    const it = byId[x.item] || byMatch[matchOf(q)];
+    if (!it) { missed.push(q.keys.join("/")); return null; }
+    const d = D[it.id] = blank(it), first = (x.lines || [])[0] || x;
+    d.evidence = first.evidence || ""; d.evidence_grade = first.evidence_grade || "";
+    d.evidence_accessed = x.evidence_accessed || ""; d.justification = x.justification || "";
+    return [it, d];
+  };
+  for (const x of doc.items || []) { const p = place(x, x); if (p) readLines(p[0], p[1], x.lines || []); }
+  for (const x of doc.rules_changes || []) {
+    const p = place(x, {kind: "unit_mismatch", keys: [x.part], unit: x.spelling});
+    if (p) { p[1].answer = "means"; p[1].means = x.means; }
+  }
+  for (const x of doc.deferred || []) { const p = place(x, x); if (p) { p[1].answer = "unsure"; p[1].reason = x.reason || ""; } }
+  save(); draw();
+  return missed;
+}
 document.getElementById("load").addEventListener("change", e => {
   const f = e.target.files[0]; if (!f) return;
   f.text().then(text => {
-    const doc = JSON.parse(text);
-    if (doc.format !== FORMAT || doc.source !== Q.source) { alert("Not a decisions file for this source."); return; }
-    const blank = (x, extra) => Object.assign({correction_or_change: "", evidence: "", evidence_accessed: "", evidence_grade: "",
-      justification: "", lines: [], unit_spelling: null, deferred: null,
-      match: {kind: x.kind, keys: x.keys, unit: x.unit || null}}, extra);
-    for (const x of doc.items) {
-      const ev = (x.lines[0] || {}).evidence || "", gr = (x.lines[0] || {}).evidence_grade || "";
-      D[x.item] = blank(x, {correction_or_change: x.correction_or_change || "", evidence: ev, evidence_accessed: x.evidence_accessed || "",
-                            evidence_grade: gr, justification: x.justification || "", lines: x.lines.map(fromRecord)});
-    }
-    for (const r of doc.rules_changes || []) {
-      const d = D[r.item] || (D[r.item] = blank({kind: "unit_mismatch", keys: [r.part], unit: r.spelling},
-        {evidence: r.evidence || "", evidence_accessed: r.evidence_accessed || "", evidence_grade: r.evidence_grade || "",
-         justification: r.justification || ""}));
-      d.unit_spelling = {part: r.part, spelling: r.spelling, means: r.means};
-    }
-    for (const x of doc.deferred || []) {
-      const d = D[x.item] || (D[x.item] = blank(x, {}));
-      d.deferred = {reason: x.reason || "", at: x.deferred_on || ""};
-    }
-    reattach(); save(); draw();
+    let doc = null;
+    try { doc = JSON.parse(text); } catch (err) { /* told below */ }
+    if (!doc || doc.format !== FORMAT || doc.source !== Q.source) { alert("Not a decisions file for this source."); return; }
+    const missed = importDoc(doc);
+    if (missed.length) alert("Not in this queue, so not loaded: " + missed.join(", "));
   });
+  e.target.value = "";
 });
 document.getElementById("clear").addEventListener("click", () => {
-  if (confirm("Clear every decision you entered on this page? Downloaded files are not affected.")) { D = {}; save(); draw(); }
+  if (confirm("Clear every answer you gave on this page? Downloaded files are not affected.")) { D = {}; save(); draw(); }
 });
-reattach(); save(); draw(); updateFooter();
+reattach(); save(); draw();
 </script>
 </body>
 </html>

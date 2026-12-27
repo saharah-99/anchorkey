@@ -34,7 +34,7 @@ D0 = dt.datetime(2026, 12, 10, tzinfo=dt.timezone.utc)
 
 def channel(root, box, sensor, model, unit, title, n=10, value=1.0, days=1, start=D0):
     """n readings spread over `days` days, plus the channel's identity rows."""
-    step = dt.timedelta(days=days) / n
+    step = dt.timedelta(days=days) / max(n, 1)
     write_readings(root, [{"source": "opensensemap", "entity_id": box, "sensor_id": sensor,
                            "observed_at": (start + i * step).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
                            "value": value if not callable(value) else value(i)} for i in range(n)])
@@ -232,6 +232,40 @@ def test_cli_writes_the_page(tmp_path, capsys):
     assert main(["queue", "--source", "opensensemap", "--out", str(tmp_path), "--html", str(page)]) == 0
     assert "queue.html" in capsys.readouterr().out
     assert _embedded(page.read_text("utf-8"))["items"][0]["kind"] == "no_verdict"
+
+
+def test_a_confirmed_channel_without_readings_is_not_asked_again(tmp_path):
+    channel(tmp_path, "b1", "s1", "HDC1080", "%", "Feuchte", n=0)
+    led = tmp_path / "labels.jsonl"
+    assert [i["impact"]["rows"] for i in items(build_queue(RULES, tmp_path), "no_verdict")] == [0]
+    labels.append(led, {"source": "opensensemap", "action": "is_entity", "regime": "user_typed", "key": "hdc1080",
+                        "entity_id": "b1", "sensor_id": "s1", "evidence": EV}, recorded_at="2026-12-16T00:00:00Z")
+    assert items(build_queue(RULES, tmp_path, ledger=led)) == []
+
+
+def test_an_odd_unit_is_settled_by_a_verdict_that_the_channel_is_not_that_part(tmp_path):
+    channel(tmp_path, "b1", "s1", "DHT22", "hPa", "Luftdruck")
+    v = {"source": "opensensemap", "regime": "user_typed", "key": "dht22", "evidence": EV}
+    here = {"entity_id": "b1", "sensor_id": "s1"}
+    for i, (line, asked) in enumerate([({"action": "is_entity"}, 1), ({"action": "is_entity", **here}, 1),
+                                       ({"action": "not_an_entity", **here}, 0),
+                                       ({"action": "same_as", "canonical": "bmp280", **here}, 0)]):
+        led = tmp_path / f"labels{i}.jsonl"
+        labels.append(led, {**v, **line}, recorded_at="2026-12-16T00:00:00Z")
+        assert len(items(build_queue(RULES, tmp_path, ledger=led), "unit_mismatch")) == asked
+
+
+def test_a_new_box_with_a_known_part_brings_the_earlier_evidence(tmp_path):
+    channel(tmp_path, "b1", "s1", "HDC1080", "%", "Feuchte")
+    channel(tmp_path, "b2", "s1", "HDC1080", "%", "Feuchte")
+    led = tmp_path / "labels.jsonl"
+    assert items(build_queue(RULES, tmp_path), "no_verdict")[0]["earlier_evidence"] is None
+    labels.append(led, {"source": "opensensemap", "action": "is_entity", "regime": "user_typed", "key": "hdc1080",
+                        "entity_id": "b1", "sensor_id": "s1", "evidence": EV, "evidence_grade": "High",
+                        "note": "CORRECTION; humidity; evidence accessed 2026-12-14"}, recorded_at="2026-12-16T00:00:00Z")
+    [nv] = items(build_queue(RULES, tmp_path, ledger=led), "no_verdict")
+    assert [b["entity_id"] for b in nv["boxes"]] == ["b2"] and nv["boxes"][0]["channels"][0]["key"] == "hdc1080"
+    assert nv["earlier_evidence"] == {"seq": 1, "evidence": EV, "evidence_grade": "High", "evidence_accessed": "2026-12-14"}
 
 
 def test_two_stores_of_one_source_keep_their_page_work_apart(tmp_path):

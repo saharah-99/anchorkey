@@ -120,3 +120,26 @@ def test_cli_records_with_a_checked_clock_and_refuses_an_unresolved_one(tmp_path
     out = capsys.readouterr().out
     assert "clock local_ok" in out and "recorded no_verdict bme280: seq 1-1 (batch 1)" in out
     assert labels.validate(led) == []
+
+
+def test_every_answer_the_page_gives_is_a_batch_the_ledger_takes(tmp_path):
+    """The line shapes the page writes per answer (queue_html buildLines), on a ledger where the parts
+    of the odd units are already confirmed by name."""
+    led = tmp_path / "labels.jsonl"
+    for key in ("dht22", "hdc1080"):
+        labels.append(led, line("is_entity", key), recorded_at=T)
+    at = lambda s: {"entity_id": "b1", "sensor_id": s}
+    swap = "2026-12-11T06:00:00Z"
+    answers = {
+        "different": [line("distinct_from", "bme280", other="bmp280")],
+        "same": [line("same_as", "bbme280", canonical="bme280")],
+        "yes": [line("is_entity", "bh1750", **at("s1")), line("is_entity", "bh1750", **at("s2"))],
+        "other": [line("same_as", "hdc1080", canonical="sds011", **at("s3"))],
+        "none": [line("not_an_entity", "dht22", **at("s4"))],
+        "swapped": [line("is_entity", "sds018", valid_to=swap, **at("s5")), line("is_entity", "pms7003", valid_from=swap, **at("s5"))],
+        "label": [line("same_as", "sds021", canonical="sps30", **at("s6")), line("is_entity", "sps30", **at("s6"))]}
+    got = record(doc(items=[{"item": a, "kind": "x", "keys": [a], "lines": ls} for a, ls in answers.items()]), led, RULES, recorded_at=T)
+    assert got["refused"] == [] and [r["item"] for r in got["recorded"]] == list(answers)
+    of = lambda key, sensor, when=T: labels.load(led).resolve(key, valid_at=when, as_of=T, entity_id="b1", sensor_id=sensor)
+    assert of("dht22", "s4").action == "not_an_entity" and of("dht22", "s9").action == "is_entity"     # that channel only
+    assert of("hdc1080", "s3").canonical == "sds011" and of("sds018", "s5", swap) is None

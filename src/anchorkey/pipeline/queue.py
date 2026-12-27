@@ -15,7 +15,8 @@ ITEM KINDS (in this order when rows affected tie)
                       ledger has not decided at every time they were observed
     no_verdict        a key with channels the ledger leaves unresolved at some observed time
     unit_mismatch     a model typed with a unit its rules do not list for it (one item per
-                      model and unit, however many channels)
+                      model and unit, however many channels); not asked of a channel the ledger
+                      says is another part or none
     value_range       a channel whose 5th-95th percentile lies outside the part's measurement
                       range for that unit (range_min / range_max on the rules' bound entry)
     identity_change   a channel whose typed model, unit or title changed (identity timeline)
@@ -44,6 +45,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 
 from ..candidates import CandidateIndex, split_decided
@@ -192,7 +194,7 @@ def _boxes(chans: list[dict], parts: list[str], units: dict, by_box: dict) -> li
         mine = [c for c in chans if c["entity_id"] == box]
         entry = {"entity_id": box, "channels": [], "suggested_scope": {}, "notes": []}
         for c in sorted(mine, key=lambda c: c["sensor_id"]):
-            entry["channels"].append({"sensor_id": c["sensor_id"], "model": c["model"], "title": c["title"],
+            entry["channels"].append({"sensor_id": c["sensor_id"], "key": c["model_key"], "model": c["model"], "title": c["title"],
                                       "unit": c["unit"], "rows": c["rows"],
                                       "guard": {p: _guard(units, p, c["unit_key"]) for p in parts}})
         for p in parts:
@@ -208,6 +210,18 @@ def _boxes(chans: list[dict], parts: list[str], units: dict, by_box: dict) -> li
                                       f"and title {title!r} ({', '.join(sorted(ids))})")
         out.append(entry)
     return out
+
+
+def _earlier_evidence(ledger: Ledger | None, as_of, key: str) -> dict | None:
+    """The newest `is_entity` verdict on this key: a new box with a known part needs no new research,
+    only a person to say the evidence covers it."""
+    found = [e for e in ledger.view(as_of=as_of) if e.key == key and e.action == "is_entity"] if ledger is not None else []
+    if not found:
+        return None
+    e = max(found, key=lambda e: e.seq)
+    accessed = re.search(r"evidence accessed (\d{4}-\d{2}-\d{2})", e.note or "")      # as decisions.py writes it
+    return {"seq": e.seq, "evidence": e.evidence, "evidence_grade": e.evidence_grade,
+            "evidence_accessed": accessed.group(1) if accessed else None}
 
 
 PROPOSALS_FORMAT = "anchorkey-proposals/1"
@@ -263,14 +277,21 @@ def build_queue(rules: Rules, root: str | Path, *, ledger: Ledger | str | Path |
 
     items: list[dict] = []
 
+    def verdicts(c: dict) -> list:
+        """The channel's verdict (or None) at every time that could change it. A channel with no
+        readings has no observed span; what the ledger says as of now answers for it."""
+        if ledger is None:
+            return [None]
+        points = _points(ledger, as_of, {c["model_key"]}, c["first"], c["last"]) if c["first"] else [as_of]
+        return [ledger.resolve(c["model_key"], valid_at=at, as_of=as_of, label=c["title"],
+                               entity_id=c["entity_id"], sensor_id=c["sensor_id"]) for at in points]
+
     def resolved_everywhere(c: dict) -> bool:
-        if ledger is None or c["first"] is None:
-            return False
-        for at in _points(ledger, as_of, {c["model_key"]}, c["first"], c["last"]):
-            if ledger.resolve(c["model_key"], valid_at=at, as_of=as_of, label=c["title"],
-                              entity_id=c["entity_id"], sensor_id=c["sensor_id"]) is None:
-                return False
-        return True
+        return all(e is not None for e in verdicts(c))
+
+    def another_part(c: dict) -> bool:
+        """The ledger says at every observed time that this channel is not the part it is typed as."""
+        return all(e is not None and e.action != "is_entity" for e in verdicts(c))
 
     # candidate pairs
     index = CandidateIndex()
@@ -300,12 +321,12 @@ def build_queue(rules: Rules, root: str | Path, *, ledger: Ledger | str | Path |
         items.append({"kind": "no_verdict", "keys": [key],
                       "why": f"{len(open_cs)} channel(s) typed {key!r} have no verdict at some observed time",
                       "impact": _impact(open_cs), "boxes": _boxes(open_cs, [key], units, by_box),
-                      "proposal": _empty_proposal()})
+                      "earlier_evidence": _earlier_evidence(ledger, as_of, key), "proposal": _empty_proposal()})
 
     # units the rules do not list for the model
     groups: dict[tuple, list[dict]] = {}
     for c in chans:
-        if c["model_key"] in units and _guard(units, c["model_key"], c["unit_key"]) == "mismatch":
+        if c["model_key"] in units and _guard(units, c["model_key"], c["unit_key"]) == "mismatch" and not another_part(c):
             groups.setdefault((c["model_key"], c["unit_key"]), []).append(c)
     for (m, u), cs in sorted(groups.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
         items.append({"kind": "unit_mismatch", "keys": [m], "unit": u, "part_units": sorted(units[m]),
