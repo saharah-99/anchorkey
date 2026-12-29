@@ -1,5 +1,6 @@
-# anchorkey: research/educational reference implementation for a technical paper series.
-# Provided as-is under Apache-2.0 (no warranty); a personal learning project, not a commercial product.
+# anchorkey: identity resolution for drifting identifiers, with bitemporal decisions,
+# byte-identical replay and full record lineage.
+# Provided as-is under Apache-2.0 (no warranty); not a commercial product.
 """
 labels.py — the effective-dated label ledger: human verdicts about identity, kept as data.
 

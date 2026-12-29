@@ -1,5 +1,6 @@
-# anchorkey: research/educational reference implementation for a technical paper series.
-# Provided as-is under Apache-2.0 (no warranty); a personal learning project, not a commercial product.
+# anchorkey: identity resolution for drifting identifiers, with bitemporal decisions,
+# byte-identical replay and full record lineage.
+# Provided as-is under Apache-2.0 (no warranty); not a commercial product.
 """
 Tests for the HTTP transport and the `anchorkey run` command, against a real local HTTP server
 standing in for openSenseMap (127.0.0.1 only; no outside network). The two outside clock lookups

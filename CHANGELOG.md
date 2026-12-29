@@ -177,6 +177,12 @@ them under a placeholder).
   input that changed. `value` is always a JSON number where the reading is one. A build uses only
   verdicts recorded before it started; if it leaves any out, it says how many on standard error and
   from what time a new build will use them.
+- `anchorkey silver --check-silver` makes the build a second time, compares the bytes, and checks the
+  ledger's times for overlaps and gaps. It prints the results and exits 1 if one must not happen.
+  Standard library only (`anchorkey.pipeline.check`); `run_bench.py --check-silver` uses the same code.
+- `anchorkey export --out STORE --to FILE.parquet` writes silver to one Parquet file (needs the `duckdb`
+  extra). The JSON Lines files stay the record. The file names the build it came from in its metadata,
+  and a silver value that is not a number goes to `value_text` instead of being lost.
 - `benchmarks/` (not part of the package; `pip install -e ".[bench]"`): `run_bench.py` runs any
   `anchorkey` command unchanged and writes `run_metrics.json` beside the store: stage timings, sampled
   peak memory, CPU and DuckDB spill, and bytes on disk. `--check-silver` replays a silver build and

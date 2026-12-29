@@ -1,5 +1,6 @@
-# anchorkey: research/educational reference implementation for a technical paper series.
-# Provided as-is under Apache-2.0 (no warranty); a personal learning project, not a commercial product.
+# anchorkey: identity resolution for drifting identifiers, with bitemporal decisions,
+# byte-identical replay and full record lineage.
+# Provided as-is under Apache-2.0 (no warranty); not a commercial product.
 """
 Tests for the silver builder (pipeline.silver), over stores written by real passes.
 
@@ -741,3 +742,42 @@ def test_the_command_says_when_a_verdict_was_too_recent_to_use(tmp_path, monkeyp
     assert json.loads(out)["ledger"]["seq"] == 2 and "NOTE" not in err
     assert cli.main([*cmd, "--replay", "2", "--to", str(tmp_path / "again")]) == 0
     assert "NOTE" not in capsys.readouterr().err                      # a replay leaves later lines out on purpose
+
+
+def test_check_silver_passes_a_good_build_and_fails_a_damaged_one(tmp_path, monkeypatch, capsys):
+    from anchorkey.pipeline import transport
+    monkeypatch.setattr(transport, "check_clock", lambda url, ua: {"verdict": "local_ok", "_offset": 0.0})
+    w = two_boxes(tmp_path)
+    w.say(is_sds)
+    w.pull()
+    cmd = ["silver", "--source", "opensensemap", "--out", str(w.root), "--ledger", str(w.ledger), "--check-silver"]
+    assert cli.main(cmd) == 0
+    out, err = capsys.readouterr()
+    inv = json.loads(out)["invariants"]                               # stdout is still one JSON object
+    assert inv["idempotency_hash_match"] is True and inv["quarantine_count"] == 0
+    assert "CHECK PASSED" in err and "invariants" not in read_builds(w.root)[-1]
+
+    damaged = next((w.root / "silver" / "readings").rglob("*.jsonl"))
+    damaged.write_bytes(damaged.read_bytes().replace(b'"sds011"', b'"pms7003"', 1))
+    assert cli.main(cmd) == 1                                         # nothing changed, so the build leaves it
+    out, err = capsys.readouterr()
+    assert json.loads(out)["invariants"]["idempotency_hash_match"] is False
+    assert "CHECK FAILED: idempotency_hash_match" in err
+    assert cli.main([*cmd, "--replay", "1", "--to", str(tmp_path / "x")]) == 1
+
+
+def test_a_check_that_another_build_ran_into_is_refused(tmp_path, monkeypatch):
+    from anchorkey.pipeline import check
+    w = two_boxes(tmp_path)
+    w.say(is_sds)
+    w.pull()
+    w.build()
+    real = silver.replay
+
+    def replay_then_build(*a, **kw):
+        out = real(*a, **kw)
+        w.build()
+        return out
+    monkeypatch.setattr(silver, "replay", replay_then_build)
+    with pytest.raises(SilverRefused, match="another build ran"):
+        check.check(RULES, w.root, w.ledger)

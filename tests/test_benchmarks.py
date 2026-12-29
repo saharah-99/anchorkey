@@ -1,5 +1,6 @@
-# anchorkey: research/educational reference implementation for a technical paper series.
-# Provided as-is under Apache-2.0 (no warranty); a personal learning project, not a commercial product.
+# anchorkey: identity resolution for drifting identifiers, with bitemporal decisions,
+# byte-identical replay and full record lineage.
+# Provided as-is under Apache-2.0 (no warranty); not a commercial product.
 """
 Tests for benchmarks/ (the `bench` extra; skipped without it).
 
@@ -31,6 +32,7 @@ from benchmarks.monitor import INVARIANTS, STAGES, BenchRun, DuckConfig, path_by
 from test_run import T0, FakeSource, series  # noqa: E402
 
 from anchorkey import cli  # noqa: E402
+from anchorkey.pipeline import check  # noqa: E402
 from anchorkey.pipeline.transport import HttpTransport  # noqa: E402
 
 
@@ -196,6 +198,8 @@ def test_a_silver_build_is_timed_and_its_invariants_checked(tmp_path, source, mo
     assert not list((tmp_path / "r").glob("replay-*"))
     with pytest.raises(SystemExit):
         run_bench.main(["--check-silver", "--", *command(tmp_path, store_)])
+    with pytest.raises(SystemExit):
+        run_bench.main(["--", *cmd, "--check-silver"])
 
 
 def verdicts(*specs) -> list:
@@ -223,7 +227,7 @@ def verdicts(*specs) -> list:
     ([("c1", 1, None, 3), ("c1", 1, 4, 6), ("c1", 1, 8, None)], [(3, 4), (6, 8)]),
 ])
 def test_holes_between_the_verdicts_on_one_target(specs, holes):
-    assert [(a.day, z.day) for _, a, z in run_bench.valid_gaps(verdicts(*specs))] == holes
+    assert [(a.day, z.day) for _, a, z in check.valid_gaps(verdicts(*specs))] == holes
 
 
 @pytest.mark.parametrize("specs, valid, system", [
@@ -236,8 +240,8 @@ def test_holes_between_the_verdicts_on_one_target(specs, holes):
 def test_overlaps_now_and_at_any_time_in_the_ledgers_history(specs, valid, system):
     entries = verdicts(*specs)
     gone = {e.retracts for e in entries if e.action == "retract"}
-    assert run_bench.valid_overlaps([e for e in entries if e.seq not in gone]) == valid
-    assert run_bench.system_overlaps(entries) == system
+    assert check.valid_overlaps([e for e in entries if e.seq not in gone]) == valid
+    assert check.system_overlaps(entries) == system
 
 
 def test_a_gap_that_a_broader_verdict_hides_is_counted_and_named(tmp_path, source, monkeypatch, capsys):

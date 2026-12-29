@@ -1,5 +1,6 @@
-# anchorkey: research/educational reference implementation for a technical paper series.
-# Provided as-is under Apache-2.0 (no warranty); a personal learning project, not a commercial product.
+# anchorkey: identity resolution for drifting identifiers, with bitemporal decisions,
+# byte-identical replay and full record lineage.
+# Provided as-is under Apache-2.0 (no warranty); not a commercial product.
 """
 cli.py — the `anchorkey` command. Standard library only (argparse).
 
@@ -187,13 +188,16 @@ def _cmd_silver(args: argparse.Namespace) -> int:
     """Resolve bronze to anchors (pipeline.silver): only what changed, or all of it with --full, or
     a past build again with --replay."""
     import datetime as dt
-    from .pipeline import load_source, silver
+    from .pipeline import check, load_source, silver
     from .pipeline.store import StoreBusy
     from .rules import load_rules
 
     rules = load_rules(args.rules) if args.rules else load_source(args.source)
     if (args.replay is None) != (args.to is None):
         print("REFUSED: --replay and --to go together", file=sys.stderr)
+        return 1
+    if args.check_silver and args.replay is not None:
+        print("REFUSED: --check-silver checks a build; --replay already makes one again", file=sys.stderr)
         return 1
     if not Path(args.ledger).is_file():              # a mistyped path must not mean "nothing is decided"
         print(f"REFUSED: no ledger at {args.ledger}", file=sys.stderr)
@@ -217,16 +221,44 @@ def _cmd_silver(args: argparse.Namespace) -> int:
                 return 2
             now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=offset)
             result = silver.build(rules, args.out, args.ledger, now=now, full=args.full, lock_timeout=args.wait)
+        used = result.get("ledger", {}).get("seq")
+        gaps, bad = [], []
+        if args.check_silver:
+            found, gaps = check.check(rules, args.out, args.ledger, lock_timeout=args.wait)
+            bad = check.failed(found)
+            result = {**result, "invariants": found}           # printed, never stored
     except (silver.SilverRefused, StoreBusy, labels.LedgerError, OSError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
     # A build sees only what was recorded before it started (silver.build), so say what it left out.
-    late = labels.load(args.ledger).entries[result["ledger"]["seq"]:] if args.replay is None else ()
+    late = labels.load(args.ledger).entries[used:] if args.replay is None else ()
     if late:
         again = late[-1].recorded_at + dt.timedelta(seconds=1)
         print(f"NOTE: {len(late)} ledger line(s) not used: recorded after {result['as_of']}, the latest time this "
               f"build could see. Build again at or after {again:%Y-%m-%dT%H:%M:%SZ} to use them.", file=sys.stderr)
+    if args.check_silver:
+        for name, value in result["invariants"].items():
+            print(f"  {name:<30}{json.dumps(value)}", file=sys.stderr)
+        for gap in gaps:
+            print(check.describe_gap(gap), file=sys.stderr)
+        print(f"CHECK FAILED: {', '.join(bad)}" if bad else "CHECK PASSED", file=sys.stderr)
+    return 1 if bad else 0
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    """Silver as one Parquet file (pipeline.export)."""
+    from .pipeline.export import ExportRefused, export
+    from .pipeline.store import StoreBusy
+
+    if not (Path(args.out) / "changes.jsonl").is_file():
+        print(f"REFUSED: {args.out} is not a store (no changes.jsonl)", file=sys.stderr)
+        return 1
+    try:
+        print(json.dumps(export(args.out, args.to, lock_timeout=args.wait), sort_keys=True))
+    except (ExportRefused, StoreBusy, OSError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -352,9 +384,18 @@ def build_parser() -> argparse.ArgumentParser:
     how = sv.add_mutually_exclusive_group()
     how.add_argument("--full", action="store_true", help="rebuild every partition")
     how.add_argument("--replay", type=int, metavar="N", help="make build N again (its number in silver/builds.jsonl)")
+    sv.add_argument("--check-silver", action="store_true",
+                    help="after the build, make it a second time and compare, and check the ledger's times "
+                         "(takes about as long as a full build; exits 1 if a check fails)")
     sv.add_argument("--to", help="with --replay: an empty folder outside the store")
     sv.add_argument("--wait", type=float, default=600.0, help="seconds to wait for the store lock")
     sv.set_defaults(func=_cmd_silver)
+
+    ex = sub.add_parser("export", help="write silver to one Parquet file (needs the duckdb extra)")
+    ex.add_argument("--out", required=True, help="the store folder (as given to run)")
+    ex.add_argument("--to", required=True, help="the Parquet file to write (replaced if it exists)")
+    ex.add_argument("--wait", type=float, default=600.0, help="seconds to wait for the store lock")
+    ex.set_defaults(func=_cmd_export)
     return parser
 
 
