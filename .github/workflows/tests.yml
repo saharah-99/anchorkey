@@ -1,0 +1,79 @@
+# Runs the test suite on Linux, macOS and Windows, on the oldest supported Python and a recent one,
+# then checks that `anchorkey demo` left the same store and ledger, byte for byte, on all of them.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false          # a failure on one system should not hide the others
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.14"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      # First as a reader gets it: a plain install with no extras, not run from the source folder.
+      - name: Install the package alone and run the demo
+        run: |
+          python -m pip install .
+          mkdir demo-check
+          cd demo-check
+          anchorkey demo --out demo
+          python ../.github/hash_tree.py demo > hashes.txt
+          cat hashes.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: demo-${{ matrix.os }}-${{ matrix.python }}
+          path: demo-check/hashes.txt
+          retention-days: 7
+
+      - name: Install the test tools and run every test
+        run: |
+          python -m pip install -e ".[dev,bench]"
+          python -m pytest -q -rs
+
+  same-bytes:
+    name: Same demo output everywhere
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: demo-*
+          path: all
+
+      - name: Compare
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find all -name hashes.txt | sort)
+          test "${#files[@]}" -eq 6
+          test -s "${files[0]}"
+          for f in "${files[@]:1}"; do diff "${files[0]}" "$f"; done
+          echo "${#files[@]} runs, $(wc -l < "${files[0]}") files each, all identical"

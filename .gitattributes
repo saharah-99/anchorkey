@@ -1,0 +1,3 @@
+# Same bytes on every machine. The source rules (sources/*.toml) are fingerprinted, and builds record
+# the fingerprint, so a checkout that rewrites line endings would look like changed rules.
+* text=auto eol=lf

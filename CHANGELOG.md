@@ -21,6 +21,13 @@ while the version is 0.x, a minor release may contain breaking changes, and they
 them under a placeholder).
 
 ### Added
+- `anchorkey demo`: the whole loop (ingest, review page, decisions, silver, checks) on a small bundled
+  sample of real openSenseMap readings. Offline, about a second, standard library only; it refuses a
+  folder that is not empty.
+- Tests on GitHub: Linux, macOS and Windows, on Python 3.11 and 3.14, plus a check that the demo's
+  store and ledger are byte-identical on all of them.
+- `.gitattributes`: every checkout gets the same line endings. Builds record a fingerprint of the
+  source rules, and a Windows checkout used to fingerprint the same rules differently.
 - `anchorkey.labels`: the effective-dated label ledger. Human identity verdicts live in an
   append-only JSONL file, one per source, with a closed action set (`is_entity`, `not_an_entity`,
   `same_as`, `distinct_from`, `retract`). Each verdict has a valid-time range

@@ -4,6 +4,7 @@
 """
 cli.py — the `anchorkey` command. Standard library only (argparse).
 
+    anchorkey demo [--out DIR]
     anchorkey labels validate LEDGER [LEDGER ...]
     anchorkey labels warnings LEDGER [--as-of TS]
     anchorkey labels record DECISIONS.json --ledger LEDGER --source S [--recorded-at TS] [--dry-run]
@@ -262,6 +263,18 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_demo(args: argparse.Namespace) -> int:
+    """The whole loop on a bundled sample, offline (pipeline.demo)."""
+    from .pipeline.demo import DemoRefused, run
+
+    try:
+        result = run(args.out)
+    except (DemoRefused, OSError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    return 1 if result["failed"] else 0
+
+
 def _cmd_queue(args: argparse.Namespace) -> int:
     """The review queue for a local store: one item per identity question (pipeline.queue)."""
     from .pipeline import load_source
@@ -292,6 +305,10 @@ def _cmd_queue(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="anchorkey", description="anchorkey command-line tools")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    dm = sub.add_parser("demo", help="see the whole loop on a small bundled sample (offline, a few seconds)")
+    dm.add_argument("--out", default="anchorkey-demo", help="a new or empty folder (default: anchorkey-demo)")
+    dm.set_defaults(func=_cmd_demo)
 
     lab = sub.add_parser("labels", help="the effective-dated label ledger")
     lab_sub = lab.add_subparsers(dest="labels_command", required=True)

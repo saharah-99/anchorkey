@@ -36,4 +36,4 @@ Homepage = "https://github.com/saharah-99/anchorkey"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"anchorkey.pipeline" = ["sources/*.toml"]
+"anchorkey.pipeline" = ["sources/*.toml", "demo_data/*.json"]
