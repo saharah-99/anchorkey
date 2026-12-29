@@ -221,6 +221,12 @@ def _cmd_silver(args: argparse.Namespace) -> int:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
+    # A build sees only what was recorded before it started (silver.build), so say what it left out.
+    late = labels.load(args.ledger).entries[result["ledger"]["seq"]:] if args.replay is None else ()
+    if late:
+        again = late[-1].recorded_at + dt.timedelta(seconds=1)
+        print(f"NOTE: {len(late)} ledger line(s) not used: recorded after {result['as_of']}, the latest time this "
+              f"build could see. Build again at or after {again:%Y-%m-%dT%H:%M:%SZ} to use them.", file=sys.stderr)
     return 0
 
 

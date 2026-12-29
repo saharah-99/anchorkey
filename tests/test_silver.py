@@ -712,3 +712,32 @@ def test_the_command_builds_replays_and_refuses(tmp_path, monkeypatch, capsys):
     assert "no ledger at" in capsys.readouterr().err
     monkeypatch.setattr(transport, "check_clock", lambda url, ua: {"verdict": "clock_unresolved", "_offset": None})
     assert cli.main(cmd) == 2
+
+
+def test_the_command_says_when_a_verdict_was_too_recent_to_use(tmp_path, monkeypatch, capsys):
+    """A build cannot see the second it starts in, or a line stamped by a clock that runs ahead. The
+    build stays as it is; the note names the time from which one uses the line, and that time works."""
+    from anchorkey.pipeline import transport
+    w = two_boxes(tmp_path)
+    w.say(is_sds)
+    w.pull()
+    cmd = ["silver", "--source", "opensensemap", "--out", str(w.root), "--ledger", str(w.ledger)]
+    ahead = lambda s: monkeypatch.setattr(transport, "check_clock", lambda url, ua: {"verdict": "local_ok", "_offset": s})
+    ahead(0.0)
+    assert cli.main(cmd) == 0
+    assert "NOTE" not in capsys.readouterr().err                      # every line used: nothing to say
+
+    recorded = dt.datetime.now(dt.timezone.utc).replace(microsecond=0) + 90 * S
+    labels.append(w.ledger, {"source": "opensensemap", "action": "is_entity", "regime": "user_typed",
+                             "key": "bme280", "evidence": "https://example.org/bme280"}, recorded_at=ts(recorded))
+    assert cli.main(cmd) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["ledger"]["seq"] == 1                      # stdout is still one JSON object
+    assert "NOTE: 1 ledger line(s) not used" in err and ts(recorded + S) in err
+
+    ahead((recorded + S - dt.datetime.now(dt.timezone.utc)).total_seconds())      # build at the named time
+    assert cli.main(cmd) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["ledger"]["seq"] == 2 and "NOTE" not in err
+    assert cli.main([*cmd, "--replay", "2", "--to", str(tmp_path / "again")]) == 0
+    assert "NOTE" not in capsys.readouterr().err                      # a replay leaves later lines out on purpose

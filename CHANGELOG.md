@@ -174,7 +174,9 @@ them under a placeholder).
   Every row points back to its bronze row, its two captures and its ledger line. A build rebuilds
   only what changed (found by log position, never by time) and leaves exactly the bytes a full build
   would; `--replay N --to DIR` makes any past build again from its manifest, or refuses and names the
-  input that changed. `value` is always a JSON number where the reading is one.
+  input that changed. `value` is always a JSON number where the reading is one. A build uses only
+  verdicts recorded before it started; if it leaves any out, it says how many on standard error and
+  from what time a new build will use them.
 - `benchmarks/` (not part of the package; `pip install -e ".[bench]"`): `run_bench.py` runs any
   `anchorkey` command unchanged and writes `run_metrics.json` beside the store: stage timings, sampled
   peak memory, CPU and DuckDB spill, and bytes on disk. `--check-silver` replays a silver build and
