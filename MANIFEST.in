@@ -1,0 +1,4 @@
+# The source package is the library, its licence and its changelog. The tests need the repository's
+# data and examples, so they stay in the repository.
+include CHANGELOG.md CITATION.cff
+prune tests

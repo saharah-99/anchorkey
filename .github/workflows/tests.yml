@@ -58,6 +58,9 @@ jobs:
           python -m pip install -e ".[dev,bench]"
           python -m pytest -q -rs
 
+  package:
+    uses: ./.github/workflows/package.yml
+
   same-bytes:
     name: Same demo output everywhere
     needs: test

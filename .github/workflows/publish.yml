@@ -1,0 +1,57 @@
+# Publishes a GitHub release to PyPI. Runs only when a release is published by hand on GitHub.
+#
+# There is no password or token: PyPI trusts this repository, this file name and the `pypi`
+# environment (Trusted Publishing), and GitHub proves the run is genuine.
+name: publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: The release matches the code
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Tag and version agree, and the README works outside the repository
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, tomllib
+          version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          if os.environ["TAG"] != f"v{version}":
+              sys.exit(f"the tag is {os.environ['TAG']} but pyproject.toml says {version}")
+          links = re.findall(r"\]\(([^)\s]+)\)", open("README.md", encoding="utf-8").read())
+          relative = sorted({l for l in links if "://" not in l and not l.startswith("#")})
+          if relative:
+              sys.exit(f"these README links would be dead on PyPI: {relative}")
+          PY
+
+  build:
+    needs: guard
+    uses: ./.github/workflows/package.yml
+
+  pypi:
+    name: Upload to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write            # proves to PyPI which workflow is asking; nothing else
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,0 +1,51 @@
+# Builds the two files PyPI serves (source package and wheel), checks them, and installs each one
+# into a clean environment to run the demo. tests.yml calls this on every push; publish.yml calls it
+# for a release and uploads the very files checked here.
+name: package
+
+on:
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and check the package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Build
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+
+      - name: Install each file into a clean environment and run the demo
+        run: |
+          set -euo pipefail
+          test "$(ls dist | wc -l)" -eq 2
+          for f in dist/*.whl dist/*.tar.gz; do
+            name=$(basename "$f")
+            python -m venv "$RUNNER_TEMP/$name-env"
+            "$RUNNER_TEMP/$name-env/bin/pip" install "$f"
+            (cd "$RUNNER_TEMP" && "$name-env/bin/anchorkey" demo --out "$name-demo")
+            python .github/hash_tree.py "$RUNNER_TEMP/$name-demo" > "$RUNNER_TEMP/$name.txt"
+          done
+          test -s "$RUNNER_TEMP/$name.txt"
+          diff "$RUNNER_TEMP"/*.whl.txt "$RUNNER_TEMP"/*.tar.gz.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

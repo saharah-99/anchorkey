@@ -26,6 +26,8 @@ them under a placeholder).
   folder that is not empty.
 - Tests on GitHub: Linux, macOS and Windows, on Python 3.11 and 3.14, plus a check that the demo's
   store and ledger are byte-identical on all of them.
+- Packaging for PyPI: the source package and the wheel are built and checked on every push, and a
+  release publishes exactly the files that were checked.
 - `.gitattributes`: every checkout gets the same line endings. Builds record a fingerprint of the
   source rules, and a Windows checkout used to fingerprint the same rules differently.
 - `anchorkey.labels`: the effective-dated label ledger. Human identity verdicts live in an
