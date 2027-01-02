@@ -447,6 +447,16 @@ def test_a_changed_input_forces_a_full_build_and_says_which(tmp_path):
     assert w.build(full=True)["full_because"] == "asked for"
 
 
+def test_who_decided_is_in_the_ledger_and_not_in_silver(tmp_path):
+    w, named = two_boxes(tmp_path / "a"), two_boxes(tmp_path / "b")
+    for x, by in ((w, {}), (named, {"decided_by": "R.S."})):
+        x.say({**is_sds, **by})
+        x.pull()
+        x.build()
+    assert silver_files(w.root / "silver") == silver_files(named.root / "silver")
+    assert w.ledger.read_bytes() != named.ledger.read_bytes()
+
+
 def test_a_torn_last_log_line_is_not_counted_and_not_cut(tmp_path):
     w = two_boxes(tmp_path)
     w.pull()

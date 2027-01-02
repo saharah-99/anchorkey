@@ -58,6 +58,16 @@ def test_each_channel_is_one_batch_and_keeps_its_why(tmp_path):
     assert all(e.evidence == EV and e.evidence_grade == "High" for e in es)
 
 
+def test_who_decided_goes_into_every_line_of_the_item(tmp_path):
+    led = tmp_path / "labels.jsonl"
+    at = lambda s: {"entity_id": "b1", "sensor_id": s}
+    d = doc([item(["pms7003"], [line("is_entity", "pms7003", **at(s)) for s in ("s1", "s2")], decided_by=" R.S. "),
+             item(["sps30"], [line("is_entity", "sps30", decided_by="J.D.", **at("s3"))], decided_by="R.S."),
+             item(["bme280"], [line("is_entity", "bme280")])])
+    assert record(d, led, RULES, recorded_at=T)["refused"] == []
+    assert [e.decided_by for e in labels.load(led).entries] == ["R.S.", "R.S.", "J.D.", None]   # a line's own name wins
+
+
 def test_one_channel_can_be_corrected_without_the_others(tmp_path):
     led = tmp_path / "labels.jsonl"
     at = lambda s: {"entity_id": "b1", "sensor_id": s}

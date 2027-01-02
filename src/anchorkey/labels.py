@@ -44,6 +44,9 @@ THE CLOSED ACTION SET (anything else is a load error)
     says another: a `same_as` scoped to that device's entity_id. When several verdicts match a
     record, the most specific one wins: channel > entity + label > entity > label > key.
     A verdict may carry `evidence_grade` (High, Medium, Low): how strongly the evidence settles it.
+    Any line, a retract included, may carry `decided_by`: who made the decision, as free text. It
+    changes no resolution and is not copied to silver rows, which reach it through `verdict_seq`.
+    The ledger cannot check it, and it is as public as the file: initials or a handle will do.
 
 KEYS ARE VALIDATED BY IDENTITY REGIME
     user_typed       keys must already be natural keys (normalize(k) == k, not empty), because
@@ -133,19 +136,19 @@ EVIDENCE_GRADES = ("High", "Medium", "Low")
 _COMMON_REQUIRED = ("seq", "recorded_at", "source", "action")
 _VERDICT_REQUIRED = ("regime", "key", "evidence")
 _VERDICT_OPTIONAL = ("label", "entity_id", "sensor_id", "valid_from", "valid_to", "note",
-                     "evidence_grade", "batch")
+                     "evidence_grade", "decided_by", "batch")
 _FIELDS = {
     "is_entity": (_VERDICT_REQUIRED, _VERDICT_OPTIONAL),
     "not_an_entity": (_VERDICT_REQUIRED, _VERDICT_OPTIONAL),
     "same_as": (_VERDICT_REQUIRED + ("canonical",), _VERDICT_OPTIONAL),
     "distinct_from": (_VERDICT_REQUIRED + ("other",), _VERDICT_OPTIONAL),
-    "retract": (("retracts", "reason"), ("note", "batch")),
+    "retract": (("retracts", "reason"), ("decided_by", "note", "batch")),
 }
 # The order fields are written in, so a ledger written by this module diffs cleanly.
 _FIELD_ORDER = (
     "seq", "batch", "recorded_at", "source", "action", "regime", "key", "label", "entity_id",
     "sensor_id", "canonical", "other", "valid_from", "valid_to", "retracts", "reason", "evidence",
-    "evidence_grade", "note",
+    "evidence_grade", "decided_by", "note",
 )
 
 # Columns of export_mapping(), in order. `specificity` is 0 (key only), 1 (key + label),
@@ -154,7 +157,7 @@ _FIELD_ORDER = (
 MAPPING_COLUMNS = (
     "source", "regime", "key", "label", "entity_id", "sensor_id", "specificity", "resolution",
     "canonical_key", "valid_from", "valid_to", "seq", "batch", "recorded_at", "evidence",
-    "evidence_grade", "as_of", "ledger_sha256",
+    "evidence_grade", "decided_by", "as_of", "ledger_sha256",
 )
 
 _TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
@@ -264,6 +267,7 @@ class Entry:
     evidence: str | None = None
     note: str | None = None
     evidence_grade: str | None = None
+    decided_by: str | None = None
     batch: int | None = None
 
     @property
@@ -391,13 +395,14 @@ class Entry:
                 canonical=obj.get("canonical"), other=obj.get("other"), evidence=obj.get("evidence"),
                 evidence_grade=obj.get("evidence_grade"), **bounds,
             )
-        if obj.get("note") is not None and (p := _check_text(obj["note"], "note")):
-            problems.append(p)
+        for name in ("note", "decided_by"):
+            if obj.get(name) is not None and (p := _check_text(obj[name], name)):
+                problems.append(p)
 
         if problems:
             raise ValueError("; ".join(problems))
         return cls(seq=seq, recorded_at=recorded_at, source=obj["source"], action=action,
-                   note=obj.get("note"), batch=batch, **fields)
+                   note=obj.get("note"), decided_by=obj.get("decided_by"), batch=batch, **fields)
 
 
 def _overlaps(a: Entry, b: Entry) -> bool:
@@ -982,7 +987,7 @@ def export_mapping(ledger: Ledger | str | Path, *, as_of: str | datetime) -> lis
             "valid_from": _fmt_ts(e.valid_from) if e.valid_from else None,
             "valid_to": _fmt_ts(e.valid_to) if e.valid_to else None,
             "seq": e.seq, "batch": e.batch, "recorded_at": _fmt_ts(e.recorded_at),
-            "evidence": e.evidence, "evidence_grade": e.evidence_grade,
+            "evidence": e.evidence, "evidence_grade": e.evidence_grade, "decided_by": e.decided_by,
             "as_of": cutoff, "ledger_sha256": digest,
         })
     return rows

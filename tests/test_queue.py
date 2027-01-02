@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from pathlib import Path
 
 from anchorkey import labels
@@ -210,6 +211,14 @@ def test_the_page_embeds_the_queue_and_no_title_can_break_out(tmp_path):
     assert _embedded(html)["items"][0]["boxes"][0]["channels"][0]["title"] == hostile
     assert DECISIONS_FORMAT in html and "innerHTML" not in html
     assert "http://" not in html.replace("http://www.w3.org", "") and "<link" not in html   # nothing fetched
+
+
+def test_the_page_asks_who_decided_and_never_fills_it_in(tmp_path):
+    from anchorkey.pipeline.queue_html import render
+    channel(tmp_path, "b1", "s1", "HDC1080", "%", "Feuchte")
+    html = render(build_queue(RULES, tmp_path))
+    [box] = re.findall(r'<input id="who"[^>]*>', html)
+    assert "value=" not in box and "base.decided_by = by" in html
 
 
 def test_items_have_stable_ids_and_carry_the_ledger_warnings_that_name_their_keys(tmp_path):

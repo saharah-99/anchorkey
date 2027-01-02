@@ -96,6 +96,29 @@ def test_evidence_grade_is_optional_checked_and_exported(tmp_path):
     assert any("evidence_grade" in x for x in problems(v("is_entity", B, evidence_grade="high")))
 
 
+def test_decided_by_is_optional_on_every_action_and_exported(tmp_path):
+    p = tmp_path / "l.jsonl"
+    labels.append(p, v("is_entity", B), recorded_at=T1)
+    old = p.read_bytes()
+    assert b"decided_by" not in old                               # a line without a name is written as before
+    labels.append(p, v("distinct_from", B, other=C, decided_by="R.S."), recorded_at=T1)
+    labels.append(p, v("is_entity", C, decided_by="R.S."), recorded_at=T1)
+    labels.append(p, {"source": "opensensemap", "action": "retract", "retracts": 1, "reason": "x",
+                      "decided_by": "J.D."}, recorded_at=T2)
+    assert p.read_bytes().startswith(old)
+    assert [e.decided_by for e in labels.load(p).entries] == [None, "R.S.", "R.S.", "J.D."]
+    assert [(r["key"], r["decided_by"]) for r in labels.export_mapping(p, as_of=T1)] == [(B, None), (C, "R.S.")]
+    for bad in ("", "  ", 7, "a\u200bb"):
+        assert any("decided_by" in x for x in problems(v("is_entity", B, decided_by=bad)))
+
+
+def test_decided_by_from_the_command_line(tmp_path):
+    p = tmp_path / "l.jsonl"
+    assert cli_main(["labels", "add", str(p), "--source", "opensensemap", "--action", "is_entity", "--regime",
+                     "user_typed", "--key", B, "--evidence", EV, "--decided-by", "R.S."]) == 0
+    assert labels.load(p).entries[0].decided_by == "R.S."
+
+
 def test_channel_scope_and_grade_round_trip_through_the_file_and_the_mapping(tmp_path):
     p = tmp_path / "l.jsonl"
     labels.append(p, same(B, C, entity_id=BOX, sensor_id=CH, evidence_grade="Medium"), recorded_at=T1)

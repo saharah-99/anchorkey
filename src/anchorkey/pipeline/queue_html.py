@@ -18,6 +18,10 @@ still be written by hand under Advanced. It never writes the ledger: it download
 spelling (this typed unit means a unit the part has) is a rules change, exported apart under
 `rules_changes` (D-107): the typed value is never rewritten.
 
+The reviewer may give a name (optional). It goes with every answer given on the page. An answer loaded
+from a file that names somebody else keeps that name until it is changed here; then it is this
+reviewer's. The name is never filled in from a proposal.
+
 Every value from the store (titles, typed names: free user text) is put on the page as text,
 never as markup, and the queue is embedded as JSON with every "<" written as \u003c, so no title
 can end the script block or open a comment. Work in progress is kept in the browser's local storage,
@@ -137,6 +141,7 @@ _PAGE = r"""<!DOCTYPE html>
   <details class="how">
     <summary>How this page works</summary>
     <ol>
+      <li>Add your name under "Decided by" if you like. It is saved with your answers in the ledger, so use initials if the ledger will be public.</li>
       <li>Click a row. It asks one question; under each answer you see what it saves.</li>
       <li>Pick an answer and add the evidence. A part is confirmed channel by channel; two names are compared once.</li>
       <li>Not sure? Choose "Not sure yet" or leave it. Nothing is saved and it comes back next time.</li>
@@ -148,6 +153,7 @@ _PAGE = r"""<!DOCTYPE html>
     <select id="kind"><option value="">All kinds</option></select>
     <label class="muted"><input type="checkbox" id="undecided"> Undecided only</label>
     <span class="muted" id="count"></span>
+    <label class="muted" style="margin-left:auto">Decided by (optional) <input id="who" size="16" maxlength="80" autocomplete="name" placeholder="name or initials"></label>
   </div>
   <table class="items">
     <thead><tr>
@@ -250,6 +256,12 @@ const matchOf = x => JSON.stringify([x.kind, x.keys, x.unit || null]);
 const SKEY = "anchorkey-decisions|" + Q.source + "|" + (Q.store_id || "no-store-id");
 let D = {};
 try { D = JSON.parse(localStorage.getItem(SKEY) || "{}"); } catch (e) { D = {}; }
+// Who is answering: one name per page, kept beside the answers (not in D, whose keys are item ids).
+const who = document.getElementById("who");
+try { who.value = localStorage.getItem(SKEY + "|decided_by") || ""; } catch (e) {}
+who.addEventListener("input", () => { try { localStorage.setItem(SKEY + "|decided_by", who.value); } catch (e) {} });
+// An answer loaded from a file keeps the name it came with; any other answer is this reviewer's.
+const decidedBy = d => d.decided_by || who.value.trim();
 function save() { try { localStorage.setItem(SKEY, JSON.stringify(D)); } catch (e) {} updateFooter(); }
 
 function blank(it) {
@@ -486,9 +498,9 @@ function field(labelText, input) { return el("label", {}, labelText, input); }
 const sel = (opts, cur) => { const s = el("select", {}); for (const [v, t] of opts) s.append(el("option", {value: v}, t)); s.value = cur || ""; return s; };
 
 function drawDetail(it, cell) {
-  const d = decision(it), again = () => { save(); drawStatus(it); drawDetail(it, cell); };
+  const d = decision(it), mine = () => { delete d.decided_by; }, again = () => { mine(); save(); drawStatus(it); drawDetail(it, cell); };
   const foot = el("div", {class: "result"});
-  const refresh = () => { save(); drawStatus(it); drawResult(it, d, foot); };
+  const refresh = () => { mine(); save(); drawStatus(it); drawResult(it, d, foot); };
   const bind = (input, obj, key) => { input.value = obj[key] || ""; input.addEventListener("input", () => { obj[key] = input.value; refresh(); }); return input; };
   const wrap = el("div", {class: "ask"});
 
@@ -503,6 +515,7 @@ function drawDetail(it, cell) {
   const pr = it.proposal || {};
   if (pr.no_primary_source) wrap.append(el("div", {class: "agent"}, "Prepared for you: no primary source found. " + (pr.justification || "")));
   else if (pr.justification) wrap.append(el("div", {class: "agent"}, "Prepared for you (" + (pr.evidence_grade || "no grade") + "): " + pr.justification));
+  if (d.decided_by && d.answer && d.decided_by !== who.value.trim()) wrap.append(el("div", {class: "agent"}, "Answered by " + d.decided_by + " in the file you loaded. If you change it, it becomes your answer."));
   if (d.hint) wrap.append(el("div", {class: "note"}, d.hint));
 
   if (d.answer === "custom") wrap.append(advanced(it, d, bind, refresh, again));
@@ -526,7 +539,7 @@ function drawDetail(it, cell) {
 
   if (d.answer && d.answer !== "unsure") {
     if (it.earlier_evidence && d.evidence === it.earlier_evidence.evidence) wrap.append(el("div", {class: "agent"},
-      "Evidence filled in from ledger line " + it.earlier_evidence.seq + ", where you confirmed this part before. Change it if it does not cover these channels."));
+      "Evidence filled in from ledger line " + it.earlier_evidence.seq + ", which confirmed this part before. Change it if it does not cover these channels."));
     wrap.append(el("div", {class: "grid"},
       field("Evidence link (manufacturer first)", bind(el("input", {type: "url", placeholder: "https://"}), d, "evidence")),
       field("Date you opened it", bind(el("input", {type: "date"}), d, "evidence_accessed")),
@@ -642,10 +655,11 @@ const answered = () => Q.items.filter(it => (D[it.id] || {}).answer);
 function exportDoc() {
   const items = [], rules_changes = [], deferred = [], today = new Date().toISOString();
   for (const it of answered()) {
-    const d = D[it.id], base = {item: it.id, kind: it.kind, keys: it.keys, unit: it.unit || null};
+    const d = D[it.id], base = {item: it.id, kind: it.kind, keys: it.keys, unit: it.unit || null}, by = decidedBy(d);
+    if (by) base.decided_by = by;
     if (d.answer === "unsure") deferred.push({...base, reason: d.reason.trim() || "not sure yet", deferred_on: today.slice(0, 10)});
     else if (d.answer === "means") rules_changes.push({item: it.id, change: "unit_spelling", field: "unit", part: it.keys[0], spelling: it.unit, unit: it.unit,
-      means: d.means, evidence: d.evidence.trim(), evidence_grade: d.evidence_grade || null, evidence_accessed: d.evidence_accessed || null, justification: d.justification.trim()});
+      means: d.means, evidence: d.evidence.trim(), evidence_grade: d.evidence_grade || null, evidence_accessed: d.evidence_accessed || null, justification: d.justification.trim(), ...(by ? {decided_by: by} : {})});
     else {
       const lines = buildLines(it, d);
       items.push({...base, correction_or_change: correctionOrChange(lines), justification: d.justification.trim(),
@@ -687,6 +701,8 @@ function importDoc(doc) {
     const d = D[it.id] = blank(it), first = (x.lines || [])[0] || x;
     d.evidence = first.evidence || ""; d.evidence_grade = first.evidence_grade || "";
     d.evidence_accessed = x.evidence_accessed || ""; d.justification = x.justification || "";
+    const by = x.decided_by || first.decided_by;
+    if (by) d.decided_by = by;
     return [it, d];
   };
   for (const x of doc.items || []) { const p = place(x, x); if (p) readLines(p[0], p[1], x.lines || []); }

@@ -20,7 +20,8 @@ changes are never written: the exact rules-file edit is returned for the owner t
 apply, because a rules change rebuilds silver in full. Deferred items record nothing.
 
 The justification, CORRECTION or CHANGE and the evidence access date go into each line's `note`
-(when the line has none), so the ledger keeps why a verdict was recorded, not only what it says.
+(when the line has none), so the ledger keeps why a verdict was recorded, not only what it says. An
+item's `decided_by`, when given, goes into each of its lines the same way.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ __all__ = ["DECISIONS_FORMAT", "record", "rules_edits"]
 
 DECISIONS_FORMAT = "anchorkey-decisions/1"
 _LINE_FIELDS = {"source", "action", "regime", "key", "label", "entity_id", "sensor_id", "canonical", "other",
-                "valid_from", "valid_to", "evidence", "evidence_grade", "note"}
+                "valid_from", "valid_to", "evidence", "evidence_grade", "decided_by", "note"}
 
 
 def load(path_or_doc) -> dict:
@@ -64,6 +65,8 @@ def _lines(item: dict) -> list[dict]:
         line = dict(raw)
         if not line.get("note") and (n := _note(item)):
             line["note"] = n
+        if not line.get("decided_by") and (who := (item.get("decided_by") or "").strip()):
+            line["decided_by"] = who
         out.append(line)
     return out
 

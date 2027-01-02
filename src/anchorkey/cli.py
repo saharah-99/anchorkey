@@ -49,7 +49,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 _ADD_FIELDS = ("source", "action", "regime", "key", "label", "entity_id", "sensor_id", "canonical",
                "other", "valid_from", "valid_to", "retracts", "reason", "evidence", "evidence_grade",
-               "note")
+               "decided_by", "note")
 
 
 def _cmd_warnings(args: argparse.Namespace) -> int:
@@ -338,6 +338,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--evidence", help="where the verdict comes from (e.g. a datasheet URL)")
     a.add_argument("--evidence-grade", dest="evidence_grade", choices=labels.EVIDENCE_GRADES,
                    help="High: the manufacturer settles it; Medium: partly; Low: secondary sources only")
+    a.add_argument("--decided-by", dest="decided_by", help="who made the decision (optional; as public as the ledger)")
     a.add_argument("--note")
     a.add_argument("--recorded-at", dest="recorded_at",
                    help="UTC transaction time (default: now from the local clock)")

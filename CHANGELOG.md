@@ -53,6 +53,10 @@ them under a placeholder).
   temp file swapped in. `labels.warnings()` and
   `anchorkey labels warnings` list misspelling aliases that resolve differently from their
   canonical somewhere: allowed, shown, never errors.
+- `decided_by`: any ledger line may say who made the decision. It is optional free text, set with
+  `labels add --decided-by` or once at the top of the review page, and exported by `export_mapping`.
+  It changes no resolution and is not copied to silver rows, which reach it through `verdict_seq`.
+  On the page, an answer loaded from somebody else's file keeps their name until it is changed.
 - `anchorkey.candidates`: the review queue. A deletion-neighbourhood index proposes every pair
   of keys within an edit distance (default: at most 2 edits, both keys at least 4 characters)
   without comparing all pairs, and returns exactly what the all-pairs comparison would.
